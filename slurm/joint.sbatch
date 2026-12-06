@@ -49,7 +49,15 @@ exec >>"$LOG.out" 2>>"$LOG.err"
 LIST=splits/nstx_train_r$K${SEED:+_s$SEED}.txt; [ "$K" = full ] && LIST=splits/nstx_train.txt
 CKPT=cer_ckpts/$TAG.pt
 RUN="pixi run --frozen"
-trap 'echo "USR1: requeue"; scontrol requeue $SLURM_JOB_ID' USR1
+REQUEUED=0
+trap 'echo "USR1: requeue"; REQUEUED=1; scontrol requeue $SLURM_JOB_ID' USR1
+step() {  # srun one step in the background, so the USR1 trap fires during it
+  srun "$@" &
+  local pid=$!
+  wait $pid; local rc=$?
+  if [ $REQUEUED = 1 ]; then wait $pid; exit 0; fi  # requeued: resumes in a new job
+  [ $rc = 0 ] || { echo "=== step failed (exit $rc): $*" >&2; exit $rc; }  # job state FAILED
+}
 
 # causal-only rule: refuse a non-causal source
 $RUN python -c "
@@ -64,17 +72,13 @@ else
         --randconv-max-shift 30 --consistency-w 5 --mirror-augment 0.5"
 fi
 echo "=== $TAG: joint $MODE, NSTX $LIST + DIII-D training directory, NSTX share $FRAC"
-srun $RUN python -u joint.py --checkpoint "$CKPT" --seed $((42 + SEED)) \
+step $RUN python -u joint.py --checkpoint "$CKPT" --seed $((42 + SEED)) \
     --machines nstx d3d_tangential_fixed --train-lists "$LIST" DIR \
     --val-list splits/nstx_val.txt --anchor-frac "$FRAC" $ARGS \
-    --accumulation-steps 8 --num-workers 16 --no-mmap &
-wait
+    --accumulation-steps 8 --num-workers 16 --no-mmap
 
 echo "=== $TAG: median absolute error on the NSTX and DIII-D validation lists"
-# in the background + wait, so that the USR1 trap (requeue) also fires during the evaluation
-srun $RUN python -u -m cer_transfer.analysis.mae_eval --checkpoints "$CKPT" \
-    --list splits/nstx_val.txt --out gallery/icml/mae_nstx_val.csv &
-wait
-srun $RUN python -u -m cer_transfer.analysis.mae_eval --checkpoints "$CKPT" \
-    --machine d3d_tangential_fixed --list splits/d3d_val.txt --out gallery/icml/mae_d3d_val.csv &
-wait
+step $RUN python -u -m cer_transfer.analysis.mae_eval --checkpoints "$CKPT" \
+    --list splits/nstx_val.txt --out gallery/icml/mae_nstx_val.csv
+step $RUN python -u -m cer_transfer.analysis.mae_eval --checkpoints "$CKPT" \
+    --machine d3d_tangential_fixed --list splits/d3d_val.txt --out gallery/icml/mae_d3d_val.csv

@@ -48,28 +48,34 @@ CKPT=cer_ckpts/$TAG.pt
 LOG="slurm/logs/${SLURM_JOB_NAME}_${TAG}"
 exec >>"$LOG.out" 2>>"$LOG.err"
 RESUME=""; [ -f "$CKPT" ] && RESUME="--resume"
-trap 'echo "USR1: requeue"; scontrol requeue $SLURM_JOB_ID' USR1
+REQUEUED=0
+trap 'echo "USR1: requeue"; REQUEUED=1; scontrol requeue $SLURM_JOB_ID' USR1
+step() {  # srun one step in the background, so the USR1 trap fires during it
+  srun "$@" &
+  local pid=$!
+  wait $pid; local rc=$?
+  if [ $REQUEUED = 1 ]; then wait $pid; exit 0; fi  # requeued: resumes in a new job
+  [ $rc = 0 ] || { echo "=== step failed (exit $rc): $*" >&2; exit $rc; }  # job state FAILED
+}
 $RUN python -c "
 import torch,sys; c=torch.load('$SRC',map_location='cpu',weights_only=False)['model_config']
 sys.exit(0 if c.get('causal') else 'non-causal source $SRC')" || exit 1
 
 echo "=== $TAG: $V on $LIST ($F $DROP)"
 if [ "${V%%_*}" = ft ]; then
-  srun $RUN python -u finetune.py $RESUME $SEEDFLAG --source-checkpoint "$SRC" --machine nstx \
+  step $RUN python -u finetune.py $RESUME $SEEDFLAG --source-checkpoint "$SRC" --machine nstx \
       --checkpoint "$CKPT" --train-list "$LIST" --val-list splits/nstx_val.txt \
       --subseq-len 64 --batch-size 32 --accumulation-steps 8 --num-workers 16 --no-mmap \
       --probe-epochs 0 --backbone-lr 1e-3 --late-backbone-lr 1e-3 --head-lr 1e-3 \
-      --epochs 300 $F $DROP &
+      --epochs 300 $F $DROP
 else
-  srun $RUN python -u train.py $RESUME $SEEDFLAG --machine nstx --checkpoint "$CKPT" \
+  step $RUN python -u train.py $RESUME $SEEDFLAG --machine nstx --checkpoint "$CKPT" \
       --train-list "$LIST" --val-list splits/nstx_val.txt --epochs 300 \
       --agnostic --chord-attention --chord-attention-depth 2 --resample-w 256 \
       --feature-width 128 --hidden-dim 8 --kernel-size 3 --head-type mlp --norm group \
       --batch-size 32 --accumulation-steps 8 --subseq-len 64 --num-workers 16 --no-mmap \
-      $F $DROP &
+      $F $DROP
 fi
-wait
 echo "=== $TAG: missing-chord evaluation on the NSTX validation list"
-srun $RUN python -u -m cer_transfer.analysis.chord_dropout_eval --checkpoints "$CKPT" \
-    --list splits/nstx_val.txt --draws 10 --out gallery/icml/chord_dropout_val_$TAG.csv &
-wait  # background + wait: the USR1 trap (requeue) also fires during the evaluation
+step $RUN python -u -m cer_transfer.analysis.chord_dropout_eval --checkpoints "$CKPT" \
+    --list splits/nstx_val.txt --draws 10 --out gallery/icml/chord_dropout_val_$TAG.csv

@@ -20,6 +20,9 @@
 # itself before its own time limit while lines are left. Stop it with: scancel -n icml_feeder
 #   sbatch slurm/icml_feeder.sbatch
 cd /scratch/gpfs/EKOLEMEN/ps9551/cer_transfer_learning
+# Runs are submitted with --export=ALL; without this they inherit the feeder's own job
+# variables (e.g. SLURM_MEM_PER_NODE next to their --mem-per-cpu) and every srun refuses to start.
+for v in $(compgen -e | grep '^SLURM_'); do unset "$v"; done
 QUEUE=slurm/icml_queue.txt
 DONE=slurm/icml_queue.submitted
 MAX_SHORT=${MAX_SHORT:-8}

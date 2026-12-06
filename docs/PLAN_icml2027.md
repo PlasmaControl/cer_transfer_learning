@@ -193,3 +193,10 @@ Defaults where no choice was made: NSTX share 0.5; J-scratch with the DIII-D rec
 - `joint.sbatch` MODE=scratch, the same grid.
 - NSTX-share ablation at 1300 discharges, seed 1: J-init with share 0.25 and 0.75.
 MAST: no download yet (waiting for approval).
+
+2026-12-06: the first submission (jobs 78600-78690) failed at once. The feeder passed its own
+`SLURM_MEM_PER_NODE` to the runs (`--export=ALL`), next to their `--mem-per-cpu`, and every
+srun refused to start; the jobs still showed COMPLETED. Fixed: the feeder clears all `SLURM_*`
+variables before it submits, and the run scripts start each step through `step()`, which
+ends the job as FAILED when a step fails (and stops after a requeue). The queue was restarted
+from the top at 13:24 (feeder 78840).
