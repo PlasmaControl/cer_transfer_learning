@@ -34,6 +34,7 @@ from cer_transfer.training import (
     Trainer,
     compute_norm_stats,
     load_checkpoint,
+    load_resume_checkpoint,
     set_random_seed,
 )
 from train import make_loaders
@@ -188,7 +189,7 @@ def main():
     resume = args.resume and args.checkpoint.exists()
     resumed = None
     if resume:
-        resumed = load_checkpoint(args.checkpoint)
+        resumed = load_resume_checkpoint(args.checkpoint)
         if resumed.get("finished") and not args.force_resume:
             print(
                 f"{args.checkpoint} finished ({resumed['finished']}, best "
@@ -393,6 +394,7 @@ def main():
         norm_stats=norm_stats,
         initial_best_score=probe_best,  # never regress below the probe / resumed best
         start_epoch=start_epoch,
+        early_stop_counter=resumed.get("es_counter", 0) if resume else 0,
         optimizer_state=optimizer_state,
         scheduler_state=scheduler_state,
         loggers=[csv_logger],

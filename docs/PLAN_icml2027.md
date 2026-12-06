@@ -176,7 +176,16 @@ Revised compute estimate for section 1 (DIII-D batches cost ~0.23 s, NSTX ~0.03 
 - J-scratch with 4000 batches per epoch, at most 200 epochs: ~33 GPU-h per run,
   ~830 GPU-h for 25 runs.
 
-## Runs submitted (2026-12-05, night; gpu-long, at most 8 GPUs at once)
+## Runs submitted (2026-12-05, night)
+
+The cluster caps jobs at 24 h until the maintenance of 2026-12-08 (06:00-18:00), and
+gpu-short / gpu-medium allow 10 submitted jobs per user. `slurm/icml_feeder.sbatch` (a 1-CPU
+job) therefore submits the 58 lines of `slurm/icml_queue.txt` in order: with the script's own
+time limit (gpu-long) when the cluster accepts it again, else as 4 h gpu-short pieces (at most
+8 of the 10 slots; gpu-medium is left to the nstx-u jobs). Every script requeues itself 5 min
+before its limit and resumes from `<checkpoint>.last.pt` (written after every epoch: weights,
+optimizer, scheduler, best score, early-stopping counter), so no epoch is lost.
+Submitted lines with job ids: `slurm/icml_queue.submitted`; log `slurm/logs/icml_feeder.log`.
 
 Defaults where no choice was made: NSTX share 0.5; J-scratch with the DIII-D recipe.
 - `chord_train.sbatch`, all NSTX data: ft_zero, ft_mask, ft_pos, ft_maskpos, sc_maskpos.

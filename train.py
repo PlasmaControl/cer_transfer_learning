@@ -27,7 +27,12 @@ from cer_transfer.data import (
 )
 from cer_transfer.logging_utils import CSVLogger, TensorBoardLogger
 from cer_transfer.models import build_model
-from cer_transfer.training import Trainer, load_checkpoint, set_random_seed
+from cer_transfer.training import (
+    Trainer,
+    load_checkpoint,
+    load_resume_checkpoint,
+    set_random_seed,
+)
 
 
 def resolve_files(dir_or_none, list_or_none, machine_dir, what):
@@ -447,10 +452,11 @@ def main():
 
     model = build_model(machine, model_cfg)
 
-    norm_stats, best_score, start_epoch = None, None, 0
+    norm_stats, best_score, start_epoch, es_counter = None, None, 0, 0
     optimizer_state, scheduler_state = None, None
     if args.resume and args.checkpoint.exists():
-        ckpt = load_checkpoint(args.checkpoint)
+        ckpt = load_resume_checkpoint(args.checkpoint)
+        es_counter = ckpt.get("es_counter", 0)
         if ckpt.get("finished") and not args.force_resume:
             print(
                 f"{args.checkpoint} finished ({ckpt['finished']}, best "
@@ -509,6 +515,7 @@ def main():
         norm_stats=norm_stats,
         initial_best_score=best_score,
         start_epoch=start_epoch,
+        early_stop_counter=es_counter,
         optimizer_state=optimizer_state,
         scheduler_state=scheduler_state,
         loggers=loggers,

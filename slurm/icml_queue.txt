@@ -1,0 +1,65 @@
+# ICML 2027 runs, submitted in this order by slurm/icml_feeder.sbatch.
+# Format: VARS|ARRAY|SCRIPT. Array task of joint.sbatch = NSTX size (1..5: 325..5200, 6: all).
+# Section 2b: training for missing chords, all NSTX data (ft_zero ft_mask ft_pos ft_maskpos sc_maskpos)
+|0|slurm/chord_train.sbatch
+|1|slurm/chord_train.sbatch
+|2|slurm/chord_train.sbatch
+|3|slurm/chord_train.sbatch
+|4|slurm/chord_train.sbatch
+# Section 1: joint training from the DIII-D model (J-init), NSTX share 0.5, seeds 1-5
+MODE=init,SEED=1|1|slurm/joint.sbatch
+MODE=init,SEED=2|1|slurm/joint.sbatch
+MODE=init,SEED=3|1|slurm/joint.sbatch
+MODE=init,SEED=4|1|slurm/joint.sbatch
+MODE=init,SEED=5|1|slurm/joint.sbatch
+MODE=init,SEED=1|2|slurm/joint.sbatch
+MODE=init,SEED=2|2|slurm/joint.sbatch
+MODE=init,SEED=3|2|slurm/joint.sbatch
+MODE=init,SEED=4|2|slurm/joint.sbatch
+MODE=init,SEED=5|2|slurm/joint.sbatch
+MODE=init,SEED=1|3|slurm/joint.sbatch
+MODE=init,SEED=2|3|slurm/joint.sbatch
+MODE=init,SEED=3|3|slurm/joint.sbatch
+MODE=init,SEED=4|3|slurm/joint.sbatch
+MODE=init,SEED=5|3|slurm/joint.sbatch
+MODE=init,SEED=1|4|slurm/joint.sbatch
+MODE=init,SEED=2|4|slurm/joint.sbatch
+MODE=init,SEED=3|4|slurm/joint.sbatch
+MODE=init,SEED=4|4|slurm/joint.sbatch
+MODE=init,SEED=5|4|slurm/joint.sbatch
+MODE=init,SEED=1|5|slurm/joint.sbatch
+MODE=init,SEED=2|5|slurm/joint.sbatch
+MODE=init,SEED=3|5|slurm/joint.sbatch
+MODE=init,SEED=4|5|slurm/joint.sbatch
+MODE=init,SEED=5|5|slurm/joint.sbatch
+MODE=init,SEED=1|6|slurm/joint.sbatch
+# Section 1: joint training from scratch (J-scratch), DIII-D recipe, NSTX share 0.5
+MODE=scratch,SEED=1|1|slurm/joint.sbatch
+MODE=scratch,SEED=2|1|slurm/joint.sbatch
+MODE=scratch,SEED=3|1|slurm/joint.sbatch
+MODE=scratch,SEED=4|1|slurm/joint.sbatch
+MODE=scratch,SEED=5|1|slurm/joint.sbatch
+MODE=scratch,SEED=1|2|slurm/joint.sbatch
+MODE=scratch,SEED=2|2|slurm/joint.sbatch
+MODE=scratch,SEED=3|2|slurm/joint.sbatch
+MODE=scratch,SEED=4|2|slurm/joint.sbatch
+MODE=scratch,SEED=5|2|slurm/joint.sbatch
+MODE=scratch,SEED=1|3|slurm/joint.sbatch
+MODE=scratch,SEED=2|3|slurm/joint.sbatch
+MODE=scratch,SEED=3|3|slurm/joint.sbatch
+MODE=scratch,SEED=4|3|slurm/joint.sbatch
+MODE=scratch,SEED=5|3|slurm/joint.sbatch
+MODE=scratch,SEED=1|4|slurm/joint.sbatch
+MODE=scratch,SEED=2|4|slurm/joint.sbatch
+MODE=scratch,SEED=3|4|slurm/joint.sbatch
+MODE=scratch,SEED=4|4|slurm/joint.sbatch
+MODE=scratch,SEED=5|4|slurm/joint.sbatch
+MODE=scratch,SEED=1|5|slurm/joint.sbatch
+MODE=scratch,SEED=2|5|slurm/joint.sbatch
+MODE=scratch,SEED=3|5|slurm/joint.sbatch
+MODE=scratch,SEED=4|5|slurm/joint.sbatch
+MODE=scratch,SEED=5|5|slurm/joint.sbatch
+MODE=scratch,SEED=1|6|slurm/joint.sbatch
+# Section 1: NSTX-share ablation at 1300 discharges, seed 1 (share 0.5 is in the grid)
+MODE=init,SEED=1,FRAC=0.25|3|slurm/joint.sbatch
+MODE=init,SEED=1,FRAC=0.75|3|slurm/joint.sbatch

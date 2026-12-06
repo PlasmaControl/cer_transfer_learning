@@ -44,6 +44,7 @@ from cer_transfer.training import (
     Trainer,
     compute_norm_stats_joint,
     load_checkpoint,
+    load_resume_checkpoint,
     set_random_seed,
 )
 from train import resolve_files
@@ -101,7 +102,7 @@ def main():
     set_random_seed(a.seed)
 
     resume = a.checkpoint.exists()
-    src = load_checkpoint(a.checkpoint if resume else (a.init or a.arch_from))
+    src = load_resume_checkpoint(a.checkpoint) if resume else load_checkpoint(a.init or a.arch_from)
     cfg = dict(src["model_config"])
     cfg["chord_masking"] = cfg.get("chord_masking", False) or a.chord_masking
     cfg["chord_position"] = cfg.get("chord_position", False) or a.chord_position
@@ -174,6 +175,7 @@ def main():
         device=device, checkpoint_path=a.checkpoint, norm_stats=norm_stats,
         initial_best_score=best, start_epoch=start_epoch, optimizer_state=opt_state,
         scheduler_state=sch_state, machines=machines,
+        early_stop_counter=src.get("es_counter", 0) if resume else 0,
         loggers=[CSVLogger(a.checkpoint.with_suffix(".metrics.csv"))],
         log_extra={"phase": "joint"},
     )

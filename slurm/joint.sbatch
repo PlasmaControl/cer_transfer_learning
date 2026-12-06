@@ -71,7 +71,10 @@ srun $RUN python -u joint.py --checkpoint "$CKPT" --seed $((42 + SEED)) \
 wait
 
 echo "=== $TAG: median absolute error on the NSTX and DIII-D validation lists"
+# in the background + wait, so that the USR1 trap (requeue) also fires during the evaluation
 srun $RUN python -u -m cer_transfer.analysis.mae_eval --checkpoints "$CKPT" \
-    --list splits/nstx_val.txt --out gallery/icml/mae_nstx_val.csv
+    --list splits/nstx_val.txt --out gallery/icml/mae_nstx_val.csv &
+wait
 srun $RUN python -u -m cer_transfer.analysis.mae_eval --checkpoints "$CKPT" \
-    --machine d3d_tangential_fixed --list splits/d3d_val.txt --out gallery/icml/mae_d3d_val.csv
+    --machine d3d_tangential_fixed --list splits/d3d_val.txt --out gallery/icml/mae_d3d_val.csv &
+wait

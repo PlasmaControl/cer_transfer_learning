@@ -44,6 +44,7 @@ def save_checkpoint(
     epoch: int,
     optimizer_state: Optional[dict] = None,
     scheduler_state: Optional[dict] = None,
+    extra: Optional[dict] = None,
 ) -> None:
     """Write a checkpoint with everything needed to evaluate or resume.
 
@@ -65,6 +66,8 @@ def save_checkpoint(
         Epoch at which the weights were saved.
     optimizer_state, scheduler_state : dict, optional
         States for exact resumption.
+    extra : dict, optional
+        Further keys (e.g. the early-stopping counter of a last-epoch checkpoint).
 
     """
     torch.save(
@@ -79,9 +82,34 @@ def save_checkpoint(
             "epoch": epoch,
             "optimizer_state": optimizer_state,
             "scheduler_state": scheduler_state,
+            **(extra or {}),
         },
         path,
     )
+
+
+def last_path(path: Path) -> Path:
+    """Last-epoch checkpoint next to the best one: <name>.last.pt."""
+    path = Path(path)
+    return path.with_name(path.stem + ".last.pt")
+
+
+def load_resume_checkpoint(path: Path) -> dict:
+    """Checkpoint to resume from: the last-epoch one if it is newer than the best.
+
+    The best checkpoint (``path``) holds the selected weights; the Trainer also
+    writes ``last_path(path)`` after every epoch (weights, optimizer, scheduler,
+    best score so far, early-stopping counter ``es_counter``). Resuming from the
+    last epoch keeps the epochs trained since the best one, so a job that is
+    requeued every few hours still reaches its early stop. A finished run is
+    returned as is (its ``finished`` key stops the resume).
+    """
+    best = load_checkpoint(path)
+    lp = last_path(path)
+    if best.get("finished") or not lp.exists():
+        return best
+    last = load_checkpoint(lp)
+    return last if last["epoch"] >= best["epoch"] else best
 
 
 def load_checkpoint(path: Path, map_location="cpu") -> dict:
@@ -392,6 +420,8 @@ class Trainer:
         overwrites a better checkpoint with a worse model.
     start_epoch : int, default=0
         First epoch index (for resumption).
+    early_stop_counter : int, default=0
+        Epochs without improvement so far (resumed from a last-epoch checkpoint).
     optimizer_state, scheduler_state : dict, optional
         States restored before training (for resumption).
     loggers : list, optional
@@ -413,6 +443,7 @@ class Trainer:
         norm_stats: Optional[dict[str, torch.Tensor]] = None,
         initial_best_score: Optional[float] = None,
         start_epoch: int = 0,
+        early_stop_counter: int = 0,
         optimizer_state: Optional[dict] = None,
         scheduler_state: Optional[dict] = None,
         loggers: Optional[list] = None,
@@ -460,6 +491,7 @@ class Trainer:
             best_score=initial_best_score,
             verbose=True,
         )
+        self.early_stopping.counter = early_stop_counter  # resumed from a last epoch
         if optimizer_state is not None:
             self.optimizer.load_state_dict(optimizer_state)
         if scheduler_state is not None:
@@ -766,6 +798,19 @@ class Trainer:
                 lg.log(log)
             if report_fn is not None:
                 report_fn(log)
+            if self.checkpoint_path is not None:  # resume point for requeued jobs
+                save_checkpoint(
+                    last_path(self.checkpoint_path),
+                    self.model,
+                    self.norm_stats,
+                    self.machine,
+                    self.model_config,
+                    best_score=self.early_stopping.best_score,
+                    epoch=self.epoch,
+                    optimizer_state=self.optimizer.state_dict(),
+                    scheduler_state=self.scheduler.state_dict(),
+                    extra={"es_counter": self.early_stopping.counter},
+                )
 
             if self.early_stopping.early_stop:
                 break
@@ -777,6 +822,8 @@ class Trainer:
                 self.checkpoint_path,
                 "early_stop" if self.early_stopping.early_stop else "max_epochs",
             )
+            if self.checkpoint_path is not None:
+                last_path(self.checkpoint_path).unlink(missing_ok=True)
         return (
             self.early_stopping.best_score
             if self.early_stopping.best_score is not None

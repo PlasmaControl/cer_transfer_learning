@@ -71,4 +71,5 @@ fi
 wait
 echo "=== $TAG: missing-chord evaluation on the NSTX validation list"
 srun $RUN python -u -m cer_transfer.analysis.chord_dropout_eval --checkpoints "$CKPT" \
-    --list splits/nstx_val.txt --draws 10 --out gallery/icml/chord_dropout_val_$TAG.csv
+    --list splits/nstx_val.txt --draws 10 --out gallery/icml/chord_dropout_val_$TAG.csv &
+wait  # background + wait: the USR1 trap (requeue) also fires during the evaluation
