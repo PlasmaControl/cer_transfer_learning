@@ -243,6 +243,33 @@ def compute_norm_stats(dataset, targets: tuple[str, ...]) -> dict[str, torch.Ten
     pipeline's subseq chunking drops each shot's tail remainder; including
     it here is harmless and marginally more correct).
     """
+    sums, sqs, cnts = _target_sums(dataset, targets)
+    return _stats_from_sums(sums, sqs, cnts, targets)
+
+
+def compute_norm_stats_joint(datasets, targets: tuple[str, ...]) -> dict[str, torch.Tensor]:
+    """Per-target mean/std pooled over the training targets of several datasets
+    (joint training on several machines; canonical units on every machine)."""
+    tot = None
+    for ds in datasets:
+        part = _target_sums(ds, targets)
+        tot = part if tot is None else tuple(a + b for a, b in zip(tot, part))
+    return _stats_from_sums(*tot, targets)
+
+
+def _stats_from_sums(sums, sqs, cnts, targets):
+    stats = {}
+    for i, t in enumerate(targets):
+        mean = sums[i] / cnts[i]
+        stats[f"{t}_mean"] = torch.tensor(mean, dtype=torch.float32)
+        stats[f"{t}_std"] = torch.tensor(
+            float(np.sqrt(sqs[i] / cnts[i] - mean**2)), dtype=torch.float32
+        )
+    return stats
+
+
+def _target_sums(dataset, targets):
+    """Sums, sums of squares and counts of the non-NaN training targets per target."""
     from joblib import load as _load
 
     chord_idx = (
@@ -270,14 +297,7 @@ def compute_norm_stats(dataset, targets: tuple[str, ...]) -> dict[str, torch.Ten
             sums[i] += v.sum()
             sqs[i] += (v**2).sum()
             cnts[i] += m.sum()
-    stats = {}
-    for i, t in enumerate(targets):
-        mean = sums[i] / cnts[i]
-        stats[f"{t}_mean"] = torch.tensor(mean, dtype=torch.float32)
-        stats[f"{t}_std"] = torch.tensor(
-            float(np.sqrt(sqs[i] / cnts[i] - mean**2)), dtype=torch.float32
-        )
-    return stats
+    return sums, sqs, cnts
 
 
 def normalize_targets(target, stats, targets):
@@ -397,6 +417,7 @@ class Trainer:
         scheduler_state: Optional[dict] = None,
         loggers: Optional[list] = None,
         log_extra: Optional[dict] = None,
+        machines: Optional[list] = None,
     ):
         self.model = model.to(device)
         self.machine = machine
@@ -453,10 +474,54 @@ class Trainer:
                 )
         self.loggers = loggers or []
         self.log_extra = log_extra or {}
+        # joint training: batches carry a 5th element, the index into
+        # ``machines`` of the machine they come from (cer_transfer.joint)
+        self.machines = list(machines) if machines else [machine]
+        from cer_transfer.chord_mask import radius_order
+
+        self._chord_order = [radius_order(m) for m in self.machines]
+        self._current_mid = 0
+        self._chord_gen = torch.Generator().manual_seed(
+            getattr(train_config, "seed", 42) + 7
+        )
         tnames = machine.targets
         self.r2 = {t: MaskedR2Score().to(device) for t in tnames}
         self.rmse = {t: MaskedRMSE().to(device) for t in tnames}
         self.epoch = start_epoch
+
+    # -- helpers for joint training and chord dropout ------------------------
+
+    def _unpack(self, batch):
+        """(inputs, targets, t_err, moments) and the machine index of a batch; switches
+        the model's chord geometry when the machine changes."""
+        inputs, targets, t_err, moments = batch[:4]
+        mid = int(batch[4][0]) if len(batch) > 4 else 0
+        if mid != self._current_mid:
+            # the model was built for machines[0]; only chord geometry differs
+            if getattr(self.model_config, "chord_position", False):
+                self.model.set_machine(self.machines[mid])
+            self._current_mid = mid
+        return inputs, targets, t_err, moments, mid
+
+    def _chord_dropout(self, inputs, targets, mid):
+        """Zero a random set of chords per sample (TrainConfig.chord_drop_*); returns
+        inputs, targets (dropped chords NaN with chord_drop_loss='kept'), the kept-chord
+        mask (None when chord dropout is off) and the mask passed to the model (only for
+        a model with chord_masking, else None)."""
+        mx = getattr(self.cfg, "chord_drop_max", 0.0)
+        if mx <= 0:
+            return inputs, targets, None, None
+        from cer_transfer.chord_mask import sample_chord_mask
+
+        keep = sample_chord_mask(
+            inputs.shape[0], self._chord_order[mid], mx,
+            getattr(self.cfg, "chord_drop_block_p", 0.5), self._chord_gen,
+        ).to(inputs.device)
+        inputs = inputs * keep[:, :, None, None].to(inputs.dtype)
+        if getattr(self.cfg, "chord_drop_loss", "all") == "kept":
+            targets = targets.masked_fill(~keep[:, :, None, None], float("nan"))
+        mask = keep if getattr(self.model_config, "chord_masking", False) else None
+        return inputs, targets, keep, mask
 
     # -- one epoch ---------------------------------------------------------
 
@@ -470,7 +535,8 @@ class Trainer:
         _cuda = "cuda" in str(self.device)
         t_data = t_h2d = t_compute = 0.0
         _t = _time.time() if profile else 0.0
-        for k, (inputs, targets, t_err, moments) in enumerate(bar):
+        for k, batch in enumerate(bar):
+            inputs, targets, t_err, moments, mid = self._unpack(batch)
             if profile:
                 _now = _time.time()
                 t_data += _now - _t
@@ -491,7 +557,11 @@ class Trainer:
                 # RandConv: a new random kernel every step, one for the batch
                 self.randconv.randomize()
                 inputs = self.randconv(clean)
-            mu, sigma = self.model(inputs, moments_d)
+            inputs, targets, keep, chord_mask = self._chord_dropout(inputs, targets, mid)
+            if keep is not None:
+                # the consistency views below must miss the same chords
+                clean = clean * keep[:, :, None, None].to(clean.dtype)
+            mu, sigma = self.model(inputs, moments_d, chord_mask=chord_mask)
             targets_n = normalize_targets(
                 targets, self.norm_stats, self.machine.targets
             )
@@ -511,7 +581,9 @@ class Trainer:
                 mus, sigs = [mu], [sigma]
                 for _ in range(2):
                     self.randconv.randomize()
-                    m_, s_ = self.model(self.randconv(clean), moments_d)
+                    m_, s_ = self.model(
+                        self.randconv(clean), moments_d, chord_mask=chord_mask
+                    )
                     mus.append(m_)
                     sigs.append(s_)
                 loss = loss + cw * gaussian_consistency_loss(mus, sigs)
@@ -566,7 +638,8 @@ class Trainer:
         for m in (*self.r2.values(), *self.rmse.values()):
             m.reset()
         val_loss, steps = 0.0, 0
-        for inputs, targets, t_err, moments in loader:
+        for batch in loader:
+            inputs, targets, t_err, moments, _ = self._unpack(batch)
             inputs = inputs.to(self.device, non_blocking=True)
             targets = targets.to(self.device, non_blocking=True)
             mu_n, sigma_n = self.model(

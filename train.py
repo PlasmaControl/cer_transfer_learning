@@ -198,6 +198,15 @@ def main():
     )
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--num-workers", type=int, default=8)
+    # missing chords (ICML 2027, section 2b)
+    p.add_argument("--chord-masking", action="store_true",
+                   help="masked chords leave the chord average and the attention keys")
+    p.add_argument("--chord-position", action="store_true",
+                   help="embedding of the chord's normalised radius added to its token")
+    p.add_argument("--chord-drop-max", type=float, default=0.0,
+                   help="chord dropout: per sample up to this fraction of chords zeroed")
+    p.add_argument("--chord-drop-block-p", type=float, default=0.5)
+    p.add_argument("--chord-drop-loss", choices=["all", "kept"], default="all")
     p.add_argument(
         "--subseq-len",
         type=int,
@@ -366,6 +375,8 @@ def main():
         chord_attention_depth=args.chord_attention_depth,
         resample_w=args.resample_w,
         causal=not args.non_causal,
+        chord_masking=args.chord_masking,
+        chord_position=args.chord_position,
     )
 
     # On --resume the checkpoint's stored model_config is authoritative:
@@ -429,6 +440,9 @@ def main():
         consistency_w=args.consistency_w,
         wavelength_mask_param=args.wavelength_mask,
         time_mask_param=args.time_mask,
+        chord_drop_max=args.chord_drop_max,
+        chord_drop_block_p=args.chord_drop_block_p,
+        chord_drop_loss=args.chord_drop_loss,
     )
 
     model = build_model(machine, model_cfg)

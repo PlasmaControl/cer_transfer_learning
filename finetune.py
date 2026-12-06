@@ -25,6 +25,7 @@ from cer_transfer.configs import FinetuneConfig, ModelConfig, get_machine
 from cer_transfer.logging_utils import CSVLogger
 from cer_transfer.models import (
     build_model,
+    load_state_allow_new_chord_params,
     transfer_backbone,
     transfer_full_head,
     transfer_head_trunk,
@@ -157,6 +158,15 @@ def main():
         help="gradient accumulation steps (effective batch = batch-size x steps)",
     )
     p.add_argument("--num-workers", type=int, default=8)
+    # missing chords (ICML 2027, section 2b)
+    p.add_argument("--chord-masking", action="store_true",
+                   help="masked chords leave the chord average and the attention keys")
+    p.add_argument("--chord-position", action="store_true",
+                   help="embedding of the chord's normalised radius added to its token")
+    p.add_argument("--chord-drop-max", type=float, default=0.0,
+                   help="chord dropout: per sample up to this fraction of chords zeroed")
+    p.add_argument("--chord-drop-block-p", type=float, default=0.5)
+    p.add_argument("--chord-drop-loss", choices=["all", "kept"], default="all")
     p.add_argument(
         "--no-mmap",
         action="store_true",
@@ -207,6 +217,10 @@ def main():
         # causality is a property of the target model, not inherited: the
         # weights of a non-causal source transfer unchanged (same shapes)
         cfg_dict["causal"] = not args.non_causal
+        if args.chord_masking:
+            cfg_dict["chord_masking"] = True
+        if args.chord_position:
+            cfg_dict["chord_position"] = True
         model_cfg = ModelConfig(**cfg_dict)
         src_machine = ckpt["machine"]["name"]
         if (
@@ -239,8 +253,9 @@ def main():
         if model_cfg.agnostic:
             # every parameter is machine-independent: warm-start the whole
             # model and fine-tune it (the probe phase then trains the head)
-            model.load_state_dict(ckpt["model_state"])
-            parts, fresh_desc = ["complete model"], "nothing fresh"
+            fresh = load_state_allow_new_chord_params(model, ckpt["model_state"])
+            parts = ["complete model"]
+            fresh_desc = f"zero-initialised {fresh}" if fresh else "nothing fresh"
         else:
             transfer_backbone(
                 model,
@@ -285,6 +300,9 @@ def main():
         per_chord_norm=args.per_chord_norm,
         max_label_relerr=args.max_label_relerr,
         noise_aware_nll=args.noise_aware_nll,
+        chord_drop_max=args.chord_drop_max,
+        chord_drop_block_p=args.chord_drop_block_p,
+        chord_drop_loss=args.chord_drop_loss,
     )
     train_loader, val_loader = make_loaders(
         target,

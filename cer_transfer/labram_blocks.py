@@ -114,8 +114,12 @@ class Attention(nn.Module):
         self.proj = nn.Linear(all_head_dim, dim)
         self.proj_drop = nn.Dropout(proj_drop)
 
-    def forward(self, x):
-        """Self-attention over the token axis of (B, N, dim)."""
+    def forward(self, x, key_mask=None):
+        """Self-attention over the token axis of (B, N, dim).
+
+        key_mask: optional (B, N) bool, True for tokens that may be attended to
+        (every query still gets an output). Each row needs one True entry.
+        """
         B, N, _ = x.shape
         qkv_bias = None
         if self.q_bias is not None:
@@ -134,6 +138,8 @@ class Attention(nn.Module):
         if self.k_norm is not None:
             k = self.k_norm(k).type_as(v)
         attn = (q * self.scale) @ k.transpose(-2, -1)
+        if key_mask is not None:
+            attn = attn.masked_fill(~key_mask[:, None, None, :], float("-inf"))
         attn = self.attn_drop(attn.softmax(dim=-1))
         x = (attn @ v).transpose(1, 2).reshape(B, N, -1)
         return self.proj_drop(self.proj(x))
@@ -188,12 +194,14 @@ class Block(nn.Module):
         else:
             self.gamma_1, self.gamma_2 = None, None
 
-    def forward(self, x):
+    def forward(self, x, key_mask=None):
         """X + attn(norm(x)), then x + mlp(norm(x)), with optional layer scale."""
         if self.gamma_1 is None:
-            x = x + self.drop_path(self.attn(self.norm1(x)))
+            x = x + self.drop_path(self.attn(self.norm1(x), key_mask=key_mask))
             x = x + self.drop_path(self.mlp(self.norm2(x)))
         else:
-            x = x + self.drop_path(self.gamma_1 * self.attn(self.norm1(x)))
+            x = x + self.drop_path(
+                self.gamma_1 * self.attn(self.norm1(x), key_mask=key_mask)
+            )
             x = x + self.drop_path(self.gamma_2 * self.mlp(self.norm2(x)))
         return x

@@ -34,6 +34,25 @@ import torch.nn.functional as F
 
 from .configs import MachineConfig, ModelConfig
 
+# frequencies of the Fourier features of the normalised chord radius
+# (ModelConfig.chord_position): sin/cos(2**k * pi/2 * x), k = 0 .. N_POS_FREQ-1
+N_POS_FREQ = 6
+
+
+def chord_positions(machine: MachineConfig):
+    """Normalised chord radii (R - R0) / a of a machine as a float tensor, NaN where
+    unknown; None if the machine has no chord geometry."""
+    if machine.chord_radius is None:
+        return None
+    if machine.major_radius is None or machine.minor_radius is None:
+        raise ValueError(f"{machine.name}: chord_radius needs major_radius and minor_radius")
+    r = torch.tensor(machine.chord_radius, dtype=torch.float32)
+    if r.numel() != machine.n_chords:
+        raise ValueError(
+            f"{machine.name}: {r.numel()} chord radii for {machine.n_chords} chords"
+        )
+    return (r - machine.major_radius) / machine.minor_radius
+
 
 class FrameGroupNorm(nn.GroupNorm):
     """GroupNorm with statistics per frame: over (channels, W), never over T.
@@ -289,6 +308,17 @@ class Backbone(nn.Module):
                     self.chord_norm = nn.LayerNorm(self.chord_dim)
                 else:
                     self.chord_attn = None
+                # missing chords and chord identity (ModelConfig docs); all new
+                # parameters start at zero, so older checkpoints are unchanged
+                self.chord_masking = bool(getattr(cfg, "chord_masking", False))
+                self.chord_position = bool(getattr(cfg, "chord_position", False))
+                if self.chord_masking:
+                    self.mask_token = nn.Parameter(torch.zeros(self.chord_dim))
+                if self.chord_position:
+                    self.pos_proj = nn.Linear(2 * N_POS_FREQ, self.chord_dim)
+                    nn.init.zeros_(self.pos_proj.weight)
+                    nn.init.zeros_(self.pos_proj.bias)
+                    self.pos_unknown = nn.Parameter(torch.zeros(self.chord_dim))
             else:
                 self.stem = nn.Sequential(
                     *block(widths[0], widths[1], w_pool=stem_w_pools)
@@ -309,7 +339,7 @@ class Backbone(nn.Module):
             out_width, out_width, cfg.kernel_size, causal, bias=cfg.bias
         )
 
-    def forward(self, x):
+    def forward(self, x, chord_mask=None, chord_pos=None):
         # Variable wavelength dim between shots is supported (batches are
         # per-shot, so W is uniform within a batch), but W must survive the
         # pooling cascade with at least hidden_dim bins — otherwise the
@@ -320,6 +350,12 @@ class Backbone(nn.Module):
         ----------
         x : Tensor of shape (B, C_in, T, W)
             Preprocessed (log10) spectrograms.
+        chord_mask : Tensor of shape (B, C), bool, optional
+            True for chords that are present. Used only by a model with
+            ``chord_masking``; otherwise missing chords are simply zero inputs.
+        chord_pos : Tensor of shape (C,), optional
+            Normalised major radius of each chord, NaN where unknown. Used only
+            by a model with ``chord_position``.
 
         Returns
         -------
@@ -343,23 +379,52 @@ class Backbone(nn.Module):
         per_chord = self.stem(x.reshape(b * c, 1, t, w))  # (B*C, F0, T, W1)
         f0, w1 = per_chord.shape[1], per_chord.shape[-1]
         per_chord = per_chord.reshape(b, c, f0, t, w1)
-        merged = self.chord_merge(per_chord.mean(dim=1))
+        masking = getattr(self, "chord_masking", False) and chord_mask is not None
+        if masking:
+            keep = chord_mask.to(per_chord.dtype).view(b, c, 1, 1, 1)
+            mean = (per_chord * keep).sum(dim=1) / keep.sum(dim=1).clamp(min=1.0)
+        else:
+            mean = per_chord.mean(dim=1)
+        merged = self.chord_merge(mean)
         shared = self.refine(self.pool(self.trunk(merged)))
         # per-chord tokens: (B, C, T, F0 * hidden)
         tok = self.pool(per_chord.reshape(b * c, f0, t, w1))
         tok = tok.reshape(b, c, f0, t, self.hidden_dim).permute(0, 1, 3, 2, 4)
         tok = tok.reshape(b, c, t, f0 * self.hidden_dim)
+        if masking:
+            tok = torch.where(chord_mask.view(b, c, 1, 1), tok, self.mask_token)
+        if getattr(self, "chord_position", False) and chord_pos is not None:
+            tok = tok + self.position_embedding(chord_pos).view(1, c, 1, -1)
+        key_mask = None
+        if masking:
+            # (B*T, C): the same chords are present in every frame of a sample
+            key_mask = chord_mask.unsqueeze(1).expand(b, t, c).reshape(b * t, c)
         if getattr(self, "chord_blocks", None) is not None:
             q = tok.permute(0, 2, 1, 3).reshape(b * t, c, -1)  # (B*T, C, D)
-            q = self.chord_blocks(q)
+            for blk in self.chord_blocks:
+                q = blk(q, key_mask=key_mask)
             tok = q.reshape(b, t, c, -1).permute(0, 2, 1, 3)
         elif self.chord_attn is not None:
             # every chord attends over all chords of the same frame
             q = tok.permute(0, 2, 1, 3).reshape(b * t, c, -1)  # (B*T, C, D)
-            att, _ = self.chord_attn(q, q, q, need_weights=False)
+            att, _ = self.chord_attn(
+                q, q, q, need_weights=False,
+                key_padding_mask=None if key_mask is None else ~key_mask,
+            )
             q = self.chord_norm(q + att)
             tok = q.reshape(b, t, c, -1).permute(0, 2, 1, 3)
         return shared, tok
+
+    def position_embedding(self, chord_pos):
+        """(C,) normalised radii (NaN = unknown) -> (C, chord_dim) embedding."""
+        known = torch.isfinite(chord_pos)
+        x = torch.where(known, chord_pos, torch.zeros_like(chord_pos))
+        freq = (2.0 ** torch.arange(N_POS_FREQ, device=x.device, dtype=x.dtype)) * (
+            torch.pi / 2.0
+        )
+        ang = x.unsqueeze(-1) * freq  # (C, N_POS_FREQ)
+        emb = self.pos_proj(torch.cat([torch.sin(ang), torch.cos(ang)], dim=-1))
+        return torch.where(known.unsqueeze(-1), emb, self.pos_unknown)
 
     def param_groups(self):
         """Return parameter groups for discriminative fine-tuning.
@@ -617,8 +682,29 @@ class CERModel(nn.Module):
             machine.n_input_channels, cfg, stem_w_pools=machine.stem_w_pools
         )
         self.head = build_head(machine, self.backbone.out_width, cfg)
+        # normalised chord radii of the machine the model is applied to (not a
+        # parameter or buffer: never saved, set again for every machine)
+        self.chord_pos = None
+        if getattr(cfg, "chord_position", False):
+            self.set_machine(machine)
 
-    def forward(self, x, moments=None):
+    def set_machine(self, machine: MachineConfig):
+        """Use the chord geometry of ``machine`` (models with chord_position)."""
+        pos = chord_positions(machine)
+        if getattr(self.backbone, "chord_position", False) and pos is None:
+            raise ValueError(f"chord_position model, but {machine.name} has no chord_radius")
+        p = next(self.parameters())
+        self.chord_pos = None if pos is None else pos.to(p.device)
+        return self
+
+    def _apply(self, fn, *args, **kwargs):
+        # keep chord_pos on the model's device through .to()/.cuda()
+        out = super()._apply(fn, *args, **kwargs)
+        if self.chord_pos is not None:
+            self.chord_pos = fn(self.chord_pos)
+        return out
+
+    def forward(self, x, moments=None, chord_mask=None):
         """Run backbone and head.
 
         Parameters
@@ -627,13 +713,18 @@ class CERModel(nn.Module):
             Preprocessed spectrograms of all chords.
         moments : Tensor, optional
             Per-chord line moments (see ``SharedTrunkHead``).
+        chord_mask : Tensor of shape (B, C), bool, optional
+            True for chords that are present (models with chord_masking).
 
         Returns
         -------
         mu, sigma : Tensor of shape (B, n_chords, T, n_targets)
 
         """
-        f = self.backbone(x)
+        if chord_mask is None and self.chord_pos is None:
+            f = self.backbone(x)
+        else:
+            f = self.backbone(x, chord_mask=chord_mask, chord_pos=self.chord_pos)
         try:
             return self.head(f, moments)
         except TypeError:
@@ -655,6 +746,10 @@ def build_model(machine: MachineConfig, cfg: ModelConfig) -> CERModel:
     CERModel
 
     """
+    if (getattr(cfg, "chord_masking", False) or getattr(cfg, "chord_position", False)) and (
+        not cfg.agnostic
+    ):
+        raise ValueError("chord_masking / chord_position need the agnostic model")
     if cfg.agnostic:
         if cfg.head_type == "full":
             raise ValueError("agnostic mode supports head_type 'linear' or 'mlp'")
@@ -665,6 +760,22 @@ def build_model(machine: MachineConfig, cfg: ModelConfig) -> CERModel:
                 f"{machine.n_chords} chords)"
             )
     return CERModel(machine, cfg)
+
+
+# parameters that exist only in models with chord_masking / chord_position; all
+# start at zero, so a checkpoint without them loads and behaves as before
+NEW_CHORD_PARAMS = ("backbone.mask_token", "backbone.pos_proj.weight",
+                    "backbone.pos_proj.bias", "backbone.pos_unknown")
+
+
+def load_state_allow_new_chord_params(model: nn.Module, state: dict) -> list:
+    """Load a full state dict; only the zero-initialised missing-chord parameters may be
+    absent from it. Returns the names left at their initial values."""
+    missing, unexpected = model.load_state_dict(state, strict=False)
+    bad = [k for k in missing if k not in NEW_CHORD_PARAMS]
+    if bad or unexpected:
+        raise RuntimeError(f"state dict mismatch: missing {bad}, unexpected {unexpected}")
+    return list(missing)
 
 
 def _strip_running_stats(state: dict) -> dict:

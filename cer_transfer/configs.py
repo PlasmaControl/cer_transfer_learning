@@ -135,6 +135,14 @@ class MachineConfig:
     rest_pixel: Optional[float] = None
     train_dir: Optional[Path] = None
     val_dir: Optional[Path] = None
+    # Chord geometry, used only by models with ModelConfig.chord_position and by
+    # the missing-chord analysis: major radius (m) of each output chord where it
+    # meets the beam (tangency radius on NSTX), NaN where unknown; and the
+    # machine's geometric major and minor radius, which turn R into the
+    # machine-independent coordinate (R - major_radius) / minor_radius.
+    chord_radius: Optional[Sequence[float]] = None
+    major_radius: Optional[float] = None
+    minor_radius: Optional[float] = None
 
     @property
     def n_input_channels(self) -> int:
@@ -215,6 +223,16 @@ class ModelConfig:
     # offset in preprocessing). Checkpoints saved before this field existed
     # are non-causal and load with causal=False (training.load_checkpoint).
     causal: bool = True
+    # Missing chords (agnostic mode only). chord_masking: a chord flagged as
+    # missing is left out of the chord average that feeds the trunk, is not a
+    # key in the chord attention, and its token is replaced by a learned mask
+    # token; it still gets a prediction (imputation from the other chords).
+    # chord_position: add an embedding of the chord's normalised major radius
+    # (MachineConfig.chord_radius) to its token, so that chords have an
+    # identity. Both add parameters initialised to zero, so a checkpoint
+    # without them loads unchanged and behaves as before until trained.
+    chord_masking: bool = False
+    chord_position: bool = False
 
 
 @dataclass(frozen=True)
@@ -278,6 +296,14 @@ class TrainConfig:
     consistency_w: float = 0.0  # weight of the consistency loss (two extra views)
     wavelength_mask_param: int = 200  # max masked span along W
     time_mask_param: int = 120  # max masked span along T
+    # chord dropout (training only): per sample, a fraction ~ U(0, chord_drop_max)
+    # of the chords is zeroed for the whole subsequence (a contiguous block in
+    # radius with probability chord_drop_block_p, else random chords).
+    # chord_drop_loss: "all" keeps the loss on the dropped chords (imputation),
+    # "kept" scores the kept chords only. 0 = off.
+    chord_drop_max: float = 0.0
+    chord_drop_block_p: float = 0.5
+    chord_drop_loss: str = "all"
 
 
 @dataclass(frozen=True)
@@ -451,11 +477,35 @@ D3D_TANGENTIAL_META = register(
 # verifies on exactly this grid against NSTX (lines within 0.5 px, same
 # width); the nominal 6.0/2.08 = 2.885 ignores the resampling details and is
 # ~2 px off at the window edges.
+_NAN = float("nan")
+_D3D_TANGENTIAL_R = (
+    1.7607, 1.8476, 1.9112, 1.9879, 2.0377, 2.1181, 2.1828, 2.1818,
+    2.1901, 2.2150, 2.2306, 2.2462, 2.2618, 2.2771, 2.2925, 2.3068,
+    1.6891, 1.8167, 1.8795, 1.9467, 2.0811, 2.1506, 2.1738, 2.2062,
+    *([_NAN] * 16),
+    2.1983, 2.2228, 2.2383, 2.2541, 2.2693, 2.2849, 2.2996, 2.3136,
+)
+# NSTX CHERS tangency radii, FY2010 (chord_geometric_factor_nstx.csv; the other
+# run years differ by at most 13 mm)
+_NSTX_R = (
+    0.9124, 0.9391, 0.9697, 0.9926, 1.0255, 1.05, 1.0792, 1.1151, 1.14, 1.1635,
+    1.1876, 1.2109, 1.2275, 1.2442, 1.2633, 1.2778, 1.294, 1.3094, 1.3216, 1.3335,
+    1.3429, 1.3544, 1.3658, 1.3746, 1.3835, 1.3892, 1.3955, 1.4016, 1.4073, 1.413,
+    1.4181, 1.4238, 1.4298, 1.4356, 1.4409, 1.4456, 1.4508, 1.4567, 1.4623, 1.4678,
+    1.4736, 1.4784, 1.4865, 1.4951, 1.5023, 1.5105, 1.5217, 1.531, 1.5418, 1.5523,
+    1.5667,
+)
+
 D3D_TANGENTIAL_FIXED = register(
     dataclasses.replace(
         D3D_TANGENTIAL,
         name="d3d_tangential_fixed",
         n_raw_channels=48,  # rebuilt files hold t01-t48 only (uint16)
+        # radius where each chord crosses the beam (figs/chords_R_d3d_tangential.csv);
+        # t25-t40 have no verified radius
+        chord_radius=_D3D_TANGENTIAL_R,
+        major_radius=1.67,
+        minor_radius=0.67,
         input_channel_indices=tuple(range(48)),
         wavelength_flip=True,
         wavelength_scale=2.842,
@@ -471,6 +521,9 @@ D3D_TANGENTIAL_FIXED = register(
 NSTX = register(
     MachineConfig(
         name="nstx",
+        chord_radius=_NSTX_R,
+        major_radius=0.85,
+        minor_radius=0.67,
         # C VI 529.05 nm in the 528.20-530.28 nm window (shift_response: 103-108)
         rest_pixel=104.6,
         n_raw_channels=51,  # 51 tangential CHERS channels

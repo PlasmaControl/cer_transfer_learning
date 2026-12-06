@@ -26,15 +26,20 @@ COLORS = {
     "nstxu_scratch": "#882255",       # wine: NSTX-U model (from scratch on NSTX-U)
     "nstxu_ft_d3d": "#CC79A7",        # reddish purple: DIII-D model fine-tuned on NSTX-U
     "nstxu_ft_d3d_nstx": "#56B4E9",   # sky blue: DIII-D+NSTX model fine-tuned on NSTX-U
+    # ICML 2027 (joint training on DIII-D + NSTX; no NSTX-U figure there)
+    "joint_init": "#009E73",  # bluish green: DIII-D model, then DIII-D + NSTX jointly
+    "joint_scratch": "#CC79A7",  # reddish purple: DIII-D + NSTX jointly from scratch
 }
 BAND_ALPHA = 0.20
 BEAMOFF_COLOR = "0.85"       # grey band of a beam-off phase
-LEGEND_ORDER = ("fit", "zero_shot", "scratch", "finetuned")
+LEGEND_ORDER = ("fit", "zero_shot", "scratch", "finetuned", "joint_init", "joint_scratch")
 NAMES = {
     "fit": "target",  # the conventional fit, the training target
     "zero_shot": "DIII-D model",
     "scratch": "NSTX model",
     "finetuned": "DIII-D+NSTX model",
+    "joint_init": "joint model, from the DIII-D model",
+    "joint_scratch": "joint model, from scratch",
 }
 DISCHARGES_PER_DAY = 25      # second x-axis of the scaling figure
 
@@ -57,10 +62,12 @@ def target_rec_labels(name):
 
 
 def role_of(label: str | None) -> str | None:
-    """Map a legend text to its role (fit, zero_shot, scratch, finetuned), else None."""
+    """Map a legend text to its role (fit, zero_shot, scratch, finetuned, joint_*), else None."""
     if not label:
         return None
     s = label.lower()
+    if "joint" in s:
+        return "joint_scratch" if "scratch" in s else "joint_init"
     if "fit" in s:
         return "fit"
     if "diii-d+nstx" in s or "fine-tun" in s:
