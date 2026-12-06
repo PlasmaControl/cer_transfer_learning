@@ -107,6 +107,7 @@ def main():
                         ax.plot(e.actual_frac, e.mae, ":", color=style.COLORS["fit"], lw=1.3,
                                 label="targets of the kept chords interpolated in radius")
                 ax.set_yscale("log")
+                ax.yaxis.set_major_locator(matplotlib.ticker.LogLocator(subs=(1, 2, 5)))
                 ax.yaxis.set_major_formatter(matplotlib.ticker.FormatStrFormatter("%g"))
                 ax.yaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
                 if c == 0:
