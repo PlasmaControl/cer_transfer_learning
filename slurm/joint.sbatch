@@ -24,6 +24,11 @@
 #                RECIPE=transfer (default): the DIII-D model's augmentations;
 #                RECIPE=plain: none (the recipe of the nstx_scratch64 baseline)
 #   FRAC = NSTX share of the training batches (default 0.5)
+#   NORM=per-machine: targets normalised per machine (tag suffix _pm); default pooled
+#   SCHED=cosine: cosine learning-rate decay over the epochs (tag suffix _cos); default:
+#             halve the lr when the NSTX validation score stalls for 10 epochs
+#   EPOCHS=N: train N epochs without early stopping (tag suffix _e<N>); the best NSTX
+#             validation epoch is still the one kept. Default: joint.py's early stopping
 #   for s in 1 2 3 4 5; do sbatch --export=ALL,MODE=init,SEED=$s slurm/joint.sbatch; done
 #   for s in 1 2 3 4 5; do sbatch --export=ALL,MODE=scratch,SEED=$s slurm/joint.sbatch; done
 #   alpha ablation: sbatch --array=3 --export=ALL,MODE=init,SEED=1,FRAC=0.25 slurm/joint.sbatch
@@ -43,7 +48,10 @@ RUNGS=(0 325 650 1300 2600 5200 full)
 K=${RUNGS[${SLURM_ARRAY_TASK_ID:?array task}]}
 FTAG=""; [ "$FRAC" != 0.5 ] && FTAG=_a${FRAC}
 RTAG=""; [ "$MODE" = scratch ] && [ "${RECIPE:-transfer}" = plain ] && RTAG=_plain
-TAG=joint_${MODE}${RTAG}_r${K}_s${SEED}${FTAG}
+NTAG=""; NARG=""; [ "${NORM:-pooled}" = per-machine ] && NTAG=_pm && NARG="--norm per-machine"
+ETAG=""; EARG=""; [ -n "${EPOCHS:-}" ] && ETAG=_e$EPOCHS && EARG="--epochs $EPOCHS --patience $((EPOCHS + 1))"
+CTAG=""; CARG=""; [ "${SCHED:-plateau}" = cosine ] && CTAG=_cos && CARG="--lr-schedule cosine"
+TAG=joint_${MODE}${RTAG}_r${K}_s${SEED}${FTAG}${NTAG}${ETAG}${CTAG}
 LOG="slurm/logs/${SLURM_JOB_NAME}_${TAG}"
 exec >>"$LOG.out" 2>>"$LOG.err"
 LIST=splits/nstx_train_r$K${SEED:+_s$SEED}.txt; [ "$K" = full ] && LIST=splits/nstx_train.txt
@@ -74,7 +82,7 @@ fi
 echo "=== $TAG: joint $MODE, NSTX $LIST + DIII-D training directory, NSTX share $FRAC"
 step $RUN python -u joint.py --checkpoint "$CKPT" --seed $((42 + SEED)) \
     --machines nstx d3d_tangential_fixed --train-lists "$LIST" DIR \
-    --val-list splits/nstx_val.txt --anchor-frac "$FRAC" $ARGS \
+    --val-list splits/nstx_val.txt --anchor-frac "$FRAC" $NARG $ARGS $EARG $CARG \
     --accumulation-steps 8 --num-workers 16 --no-mmap
 
 echo "=== $TAG: median absolute error on the NSTX and DIII-D validation lists"

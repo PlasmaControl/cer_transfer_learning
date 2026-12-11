@@ -168,6 +168,10 @@ def main():
                    help="chord dropout: per sample up to this fraction of chords zeroed")
     p.add_argument("--chord-drop-block-p", type=float, default=0.5)
     p.add_argument("--chord-drop-loss", choices=["all", "kept"], default="all")
+    p.add_argument("--l2sp", type=float, default=0.0,
+                   help="L2-SP: alpha * sum ||w - w_source||^2 added to the loss, weight decay "
+                   "towards zero off (agnostic models; the source is --source-checkpoint, "
+                   "also on resume)")
     p.add_argument(
         "--no-mmap",
         action="store_true",
@@ -373,6 +377,18 @@ def main():
         print(f"--- phase 1: linear probe ({ft_cfg.probe_epochs} epochs) ---")
         probe_best = probe.fit(train_loader, val_loader, final=False)
 
+    l2sp_ref = None
+    if args.l2sp > 0:
+        if not model_cfg.agnostic:
+            raise SystemExit("--l2sp needs an agnostic model (all parameters transferred)")
+        src = load_checkpoint(args.source_checkpoint)
+        ref_model = build_model(target, model_cfg)
+        load_state_allow_new_chord_params(ref_model, src["model_state"])
+        l2sp_ref = {k: v.detach().clone() for k, v in ref_model.named_parameters()}
+        ft_cfg = FinetuneConfig(**{**ft_cfg.__dict__, "weight_decay": 0.0})
+        print(f"L2-SP: alpha {args.l2sp} towards {args.source_checkpoint} "
+              f"({len(l2sp_ref)} tensors); weight decay off")
+
     # ---- Phase 2: full fine-tune with discriminative LRs ----------------
     for prm in model.backbone.parameters():
         prm.requires_grad_(True)
@@ -399,6 +415,8 @@ def main():
         scheduler_state=scheduler_state,
         loggers=[csv_logger],
         log_extra={"phase": "finetune"},
+        l2sp_ref=l2sp_ref,
+        l2sp_alpha=args.l2sp,
     )
     print("--- phase 2: full fine-tune ---")
     best = ft.fit(train_loader, val_loader)

@@ -1,0 +1,3 @@
+nstx_l2sp_a1e-4_rfull_s1
+nstx_l2sp_a1e-4_rfull_s2
+nstx_l2sp_a1e-4_rfull_s3

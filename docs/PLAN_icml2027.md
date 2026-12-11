@@ -200,3 +200,135 @@ srun refused to start; the jobs still showed COMPLETED. Fixed: the feeder clears
 variables before it submits, and the run scripts start each step through `step()`, which
 ends the job as FAILED when a step fails (and stops after a requeue). The queue was restarted
 from the top at 13:24 (feeder 78840).
+
+## Status and decisions (2026-12-07)
+
+Missing chords (section 2b, all NSTX data, validation): the model fine-tuned with removed
+chords and the chord-radius embedding (`nstx_chord_ft_pos_rfull`) is the result. T_i median
+error 14.1 eV with all chords (journal model 16.1), 14.6 eV on the remaining chords with half
+of them removed (journal 38.4), 19.9 eV on chords removed at random (30 %) and 24.4 / 30.4 eV
+on removed blocks of 30 / 50 % (journal 247 / 241 / 221). The radius makes the imputation;
+the mask token adds nothing. Figure `figs/icml_chord_dropout`: 2 x 2 chain (colour/marker =
+start, journal roles; dashed = journal training, solid = trained with removed chords),
+no interpolation line (user, 2026-12-07). The interpolation of the fits goes into a table.
+
+Joint training at 325 NSTX discharges: keeps DIII-D accurate (85-160 eV against ~800 eV after
+fine-tuning) but does not beat fine-tuning on NSTX yet (24.9-57.9 eV against 22.7-24.1 eV).
+Test runs (jobs 79429-79434, seeds 2 and 3, 200 epochs without early stopping): pooled
+normalisation, per-machine normalisation, per-machine with NSTX share 0.75. Decision rule:
+lowest NSTX error with DIII-D T_i <= 230 eV; then the full grid. Fallback C: joint, then a
+short NSTX-only phase.
+
+Baselines (user decisions, 2026-12-07)
+- Journal model (fine-tuned and from scratch): in place. The journal paper is submitted
+  first; it is cited as prior work, and its fine-tuning-vs-scratch result is not an ICML
+  contribution (dual-submission rule).
+- Runtime against the conventional fit: not needed (ICML does not focus on real time).
+- Missing chords: a table (`cer_transfer/analysis/chord_table.py` ->
+  `gallery/icml/chord_table.{csv,tex}`) with two interpolations in radius next to the models:
+  of the fits of the remaining chords (uses targets) and of the model's own outputs there.
+- Moment estimate (line centroid -> v, width -> T_i, no fit): optional, CPU only.
+- NSTX zero-shot: not needed (journal). MAST zero-shot: optional (also checks the sign of the
+  MAST velocity).
+- Architecture without the chord set: no run; argued in the text (a fixed-input model cannot
+  be applied to 48 / 51 / 64 chords). One ablation run at full NSTX data if a reviewer asks.
+- Required for every result: NSTX test-set numbers and seeds (error bars).
+- Joint vs fine-tuning: one regularised fine-tuning baseline that needs no DIII-D data at
+  training time (L2-SP: penalty on the distance to the DIII-D weights), 5 sizes x seeds 1-3.
+- MAST experiments (all planned):
+  1. Fine-tuning from the DIII-D model.
+  2. Fine-tuning from the NSTX (journal) model.
+  3. Fine-tuning from the joint DIII-D+NSTX model. Central question: does a source trained
+     on two devices transfer better to a third than a source trained on one?
+  4. From scratch on MAST.
+  5. Zero-shot (DIII-D model and joint model, label-free calibration): optional, cheap.
+  6. Missing chords on MAST with the radius model: same evaluation as on NSTX.
+  Sizes: paired seeded subsets as on NSTX (depending on the number of MAST discharges).
+
+MAST data (user OK on 2026-12-07): download all FairMAST `act` shots (<= 7970, ~15-22 GB) to
+`/scratch/gpfs/EKOLEMEN/ps9551/mast_act/raw` on the data-transfer node, then convert to the
+training format (`cer_transfer/datasets/make_mast.py`): per shot and beam view (SS, SW: 64
+chords each, about the same radii), causal time axis, targets T_i (eV) and v_tor (km/s),
+invalid fits NaN, wavelength axis calibrated from the fitted spectra (rest pixel from the
+velocities, dispersion from the line widths against T_i).
+Calibration (2 test discharges): 0.0421 nm per pixel for every chord and view, from the
+line shift and from the line width alike (the fitted velocity is the line-of-sight Doppler
+velocity); rest pixel 29.6-30.3, estimated per discharge and view from the measured spectra
+(agrees with the fitted spectra within 0.04 px), then every spectrum is resampled onto a
+fixed grid with C VI at pixel 30. `MachineConfig("mast")`: stretch 1.194, shift -26, rest
+pixel 104.6 (line test against NSTX: slope 1.00). Converted size ~4.3 MB per discharge.
+
+MAST views (user decision, 2026-12-07): both beam views as separate samples, each with its
+own beam-on frames only. SS = view of the south beam, SW = view of the south-west beam
+(FairMAST `anb` metadata). A fit counts only if it is valid and the view's beam injects
+> 0.1 MW in that 5 ms frame (beam power from `anb`, stored as `nbi_power_MW`); both views
+of a discharge go into the same split. In the downloaded sample, 92 % of the usable shots
+have SS data and about half have SW data; T_i and velocity ranges are similar.
+
+### 2026-12-07: L2-SP penalty chosen (alpha = 1e-4)
+NSTX validation, seed 1, median error T_i (eV) / v_tor (km/s); DIII-D validation T_i (eV):
+- r325: fine-tuned 23.1 / 2.57, DIII-D 838; alpha 1e-4: 24.8 / 2.67, 756; 1e-3: 23.6 / 2.58, 553;
+  1e-2: 28.1 / 2.88, 654.
+- r2600: fine-tuned 18.0 / 2.10, DIII-D 754; alpha 1e-4: 18.0 / 2.04, 640; 1e-3: 21.2 / 2.38, 488;
+  1e-2: 26.7 / 3.19, 537.
+alpha 1e-4 is the strongest penalty that does not cost NSTX accuracy at larger sizes; at equal
+NSTX accuracy L2-SP keeps DIII-D far worse than joint training (85 eV at r325). Grid: sizes
+325..5200 x seeds 1-3 (13 new runs, queue lines after the joint r1300 lines).
+
+### 2026-12-07: MAST data ready
+- Download: 4849 act shots with spectra, 4833 with beam power (anb); 16 without are skipped.
+- Conversion (make_mast): chords placed by their stored radius (the archive numbers the same
+  64 chords differently between discharges; radii agree within 1.3 mm in every campaign); line
+  rest within 8 native px of the grid center (SS ~35 before shot ~23000, ~30 after).
+  6714 files (SS 4115, SW 2599) from 4570 discharges, 11 GB, linked as data root `mast_labeled`.
+- Fitted spectra exist only for shots 17527-17654; there the rest pixel from the fits differs by
+  2-3 px when the raw line sits at 34-35 (agrees exactly at 30). Training files use the raw
+  spectra and target velocities. Report MAST errors also before/after shot 23000.
+- Splits by discharge (make_mast_splits, seed 42): train 3199, val 686, test 685 discharges;
+  subsets 100, 200, 400, 800, 1600 x seeds 1-5 (nested per seed); splits/mast_split_report.txt.
+
+### 2026-12-07: joint training A2 at r325, all five seeds (NSTX / DIII-D validation, median error)
+- A2: NSTX 24.2 +- 1.3 eV, 2.62 +- 0.08 km/s; DIII-D 94 +- 16 eV, 2.7 +- 0.4 km/s.
+- Fine-tuned (same subsets): NSTX 24.0 +- 1.5 eV, 2.64 +- 0.10 km/s; DIII-D 782 +- 39 eV, 34 +- 10 km/s.
+- Joint training matches fine-tuning on NSTX (the seeds 2-3 hint of a gain was noise) and keeps
+  DIII-D below the DIII-D model's own 154 eV.
+
+### 2026-12-07 evening: decisions
+1. Joint training: cosine lr decay over the 200 epochs (`joint.py --lr-schedule cosine`,
+   `SCHED=cosine`, tag `_cos`). Cause: with ReduceLROnPlateau (patience 10) two of five seeds at
+   r650 froze early (lr < 1e-4 by epoch ~70; NSTX 31-33 eV against 21-25 eV). The plateau runs
+   at r1300 were cancelled; r325, r650, r1300 and the larger sizes rerun with cosine. The plateau
+   results at r325/r650 stay in the CSVs under their own tag (`_pm_e200`).
+2. Joint training from scratch (J-scratch): dropped for now, kept in the backlog (#BACKLOG lines).
+3. MAST fine-tuned from the NSTX model: queued (5 sizes x 3 seeds + all data).
+4. MAST zero-shot (label-free calibration): after the maintenance.
+5. MAST radius model (missing chords on MAST): one run on all data (`mast.sbatch MODE=chord_d3d`).
+6. L2-SP on all NSTX data (alpha 1e-4): one run queued.
+7. Manuscript: contributions, fig:joint caption, abstract "three to five", Section 5.2 block
+   sentence, Impact Statement.
+8-10. Open: overview figure (hero_layout_mockup), RandConv citation, literature.bib for main.tex.
+11. Commit the code after the maintenance.
+
+### 2026-12-08: aggregation over draws
+All families are summarized by the median over the paired draws, with the lowest and highest
+draw as the range (figure bars and table brackets). No reruns; checkpoints stay selected by the
+R2-based validation score for every family. Cosine joint r325: draws 1 and 5 at 39.0 and 36.9 eV
+(median 23.6 eV, range 22.0-39.0); r650: 22.0-23.9 eV.
+
+### 2026-12-08: MAST zero-shot dropped
+FAIR-MAST has no instrument function (no physics estimate of T_i), and the MAST wavelength axis
+is set from the fitted velocities and widths, so a zero-shot on MAST could not be label-free.
+
+### 2026-12-09: MAST runs restarted
+All MAST runs up to 2026-12-09 were invalid: one validation file (mast_23308_ss) holds corrupt
+counts (~1e24) that become non-finite in preprocessing, so the validation R2 was NaN in every
+epoch; fine-tunes saved no checkpoint, scratch runs kept their untrained weights. Six such
+files (4 train, 1 val, 1 test) are removed from all MAST splits
+(splits/mast_excluded_nonfinite.txt). Old checkpoints and results archived in
+slurm/tmp/mast_invalid_20261209/; all MAST queue lines resubmitted.
+
+### 2026-12-09: MAST training pieces stay at 64 frames
+MAST discharges are short (median 85 frames with targets vs 156 on NSTX), so with
+--subseq-len 64 about 16 % of the MAST training files (774/4713) give no training piece; on
+NSTX 1 %. Validation and test use whole discharges. Decision: keep 64 frames for MAST, as on
+NSTX (no restart of the MAST runs).

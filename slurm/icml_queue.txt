@@ -1,65 +1,232 @@
 # ICML 2027 runs, submitted in this order by slurm/icml_feeder.sbatch.
 # Format: VARS|ARRAY|SCRIPT. Array task of joint.sbatch = NSTX size (1..5: 325..5200, 6: all).
 # Section 2b: training for missing chords, all NSTX data (ft_zero ft_mask ft_pos ft_maskpos sc_maskpos)
+# 2026-12-08: section 5.2 first (scratch model with removed chords, seeds 1, 2), then the
+# all-data joint run (source of MAST ft_joint, ~40 h at ~730 s/epoch)
+MODELS=nstx_scratch64_rfull_s2|0|slurm/chord_test.sbatch
+MODELS=nstx_scratch64_rfull_s3|0|slurm/chord_test.sbatch
+SEED=1|4|slurm/chord_train.sbatch
+SEED=2|4|slurm/chord_train.sbatch
+MODE=init,SEED=1,EPOCHS=200,NORM=per-machine,SCHED=cosine|6|slurm/joint.sbatch
+# 2026-12-08: training seeds 2, 3 for every all-data model (only the training seed changes)
+MODE=init,SEED=2,EPOCHS=200,NORM=per-machine,SCHED=cosine|6|slurm/joint.sbatch
+MODE=init,SEED=3,EPOCHS=200,NORM=per-machine,SCHED=cosine|6|slurm/joint.sbatch
+ENV=.env.fixed,MODE=finetune,SRC=cer_ckpts/d3d_fixed_dg_rt.pt,PREFIX=nstx_rt_init,BACKBONE_LR=1e-3,LATE_LR=1e-3,HEAD_LR=1e-3,SEED=2|6|slurm/agnostic_scaling.sbatch
+ENV=.env.fixed,MODE=finetune,SRC=cer_ckpts/d3d_fixed_dg_rt.pt,PREFIX=nstx_rt_init,BACKBONE_LR=1e-3,LATE_LR=1e-3,HEAD_LR=1e-3,SEED=3|6|slurm/agnostic_scaling.sbatch
+ENV=.env.fixed,MODE=scratch,RECIPE=plain,PREFIX=nstx_scratch64,SEED=2|6|slurm/agnostic_scaling.sbatch
+ENV=.env.fixed,MODE=scratch,RECIPE=plain,PREFIX=nstx_scratch64,SEED=3|6|slurm/agnostic_scaling.sbatch
+ALPHA=1e-4,SEED=2|6|slurm/l2sp.sbatch
+ALPHA=1e-4,SEED=3|6|slurm/l2sp.sbatch
 |0|slurm/chord_train.sbatch
 |1|slurm/chord_train.sbatch
 |2|slurm/chord_train.sbatch
 |3|slurm/chord_train.sbatch
 |4|slurm/chord_train.sbatch
-# Section 1: joint training from the DIII-D model (J-init), NSTX share 0.5, seeds 1-5
-MODE=init,SEED=1|1|slurm/joint.sbatch
-MODE=init,SEED=2|1|slurm/joint.sbatch
-MODE=init,SEED=3|1|slurm/joint.sbatch
-MODE=init,SEED=4|1|slurm/joint.sbatch
-MODE=init,SEED=5|1|slurm/joint.sbatch
-MODE=init,SEED=1|2|slurm/joint.sbatch
-MODE=init,SEED=2|2|slurm/joint.sbatch
-MODE=init,SEED=3|2|slurm/joint.sbatch
-MODE=init,SEED=4|2|slurm/joint.sbatch
-MODE=init,SEED=5|2|slurm/joint.sbatch
-MODE=init,SEED=1|3|slurm/joint.sbatch
-MODE=init,SEED=2|3|slurm/joint.sbatch
-MODE=init,SEED=3|3|slurm/joint.sbatch
-MODE=init,SEED=4|3|slurm/joint.sbatch
-MODE=init,SEED=5|3|slurm/joint.sbatch
-MODE=init,SEED=1|4|slurm/joint.sbatch
-MODE=init,SEED=2|4|slurm/joint.sbatch
-MODE=init,SEED=3|4|slurm/joint.sbatch
-MODE=init,SEED=4|4|slurm/joint.sbatch
-MODE=init,SEED=5|4|slurm/joint.sbatch
-MODE=init,SEED=1|5|slurm/joint.sbatch
-MODE=init,SEED=2|5|slurm/joint.sbatch
-MODE=init,SEED=3|5|slurm/joint.sbatch
-MODE=init,SEED=4|5|slurm/joint.sbatch
-MODE=init,SEED=5|5|slurm/joint.sbatch
-MODE=init,SEED=1|6|slurm/joint.sbatch
-# Section 1: joint training from scratch (J-scratch), DIII-D recipe, NSTX share 0.5
-MODE=scratch,SEED=1|1|slurm/joint.sbatch
-MODE=scratch,SEED=2|1|slurm/joint.sbatch
-MODE=scratch,SEED=3|1|slurm/joint.sbatch
-MODE=scratch,SEED=4|1|slurm/joint.sbatch
-MODE=scratch,SEED=5|1|slurm/joint.sbatch
-MODE=scratch,SEED=1|2|slurm/joint.sbatch
-MODE=scratch,SEED=2|2|slurm/joint.sbatch
-MODE=scratch,SEED=3|2|slurm/joint.sbatch
-MODE=scratch,SEED=4|2|slurm/joint.sbatch
-MODE=scratch,SEED=5|2|slurm/joint.sbatch
-MODE=scratch,SEED=1|3|slurm/joint.sbatch
-MODE=scratch,SEED=2|3|slurm/joint.sbatch
-MODE=scratch,SEED=3|3|slurm/joint.sbatch
-MODE=scratch,SEED=4|3|slurm/joint.sbatch
-MODE=scratch,SEED=5|3|slurm/joint.sbatch
-MODE=scratch,SEED=1|4|slurm/joint.sbatch
-MODE=scratch,SEED=2|4|slurm/joint.sbatch
-MODE=scratch,SEED=3|4|slurm/joint.sbatch
-MODE=scratch,SEED=4|4|slurm/joint.sbatch
-MODE=scratch,SEED=5|4|slurm/joint.sbatch
-MODE=scratch,SEED=1|5|slurm/joint.sbatch
-MODE=scratch,SEED=2|5|slurm/joint.sbatch
-MODE=scratch,SEED=3|5|slurm/joint.sbatch
-MODE=scratch,SEED=4|5|slurm/joint.sbatch
-MODE=scratch,SEED=5|5|slurm/joint.sbatch
-MODE=scratch,SEED=1|6|slurm/joint.sbatch
+# Joint test at 325 NSTX discharges, 200 epochs without early stopping (2026-12-07):
+# A1 pooled, A2 per-machine, B per-machine with NSTX share 0.75; seeds 2 and 3
+MODE=init,SEED=2,EPOCHS=200|1|slurm/joint.sbatch
+MODE=init,SEED=3,EPOCHS=200|1|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=2,EPOCHS=200,NORM=per-machine|1|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=3,EPOCHS=200,NORM=per-machine|1|slurm/joint.sbatch
+MODE=init,SEED=2,EPOCHS=200,NORM=per-machine,FRAC=0.75|1|slurm/joint.sbatch
+MODE=init,SEED=3,EPOCHS=200,NORM=per-machine,FRAC=0.75|1|slurm/joint.sbatch
+# Section 1: J-init grid with recipe A2 (per-device normalization, NSTX share 0.5, 200 epochs),
+# smallest sizes first; r325 seeds 2 and 3 are the test runs above (already submitted)
+# 2026-12-07: cosine lr decay over the 200 epochs (SCHED=cosine, tag _cos): with the
+# plateau schedule two of five seeds at r650 froze early; r325..r1300 first
+MODE=init,SEED=1,EPOCHS=200,NORM=per-machine,SCHED=cosine|1|slurm/joint.sbatch
+MODE=init,SEED=2,EPOCHS=200,NORM=per-machine,SCHED=cosine|1|slurm/joint.sbatch
+MODE=init,SEED=3,EPOCHS=200,NORM=per-machine,SCHED=cosine|1|slurm/joint.sbatch
+MODE=init,SEED=4,EPOCHS=200,NORM=per-machine,SCHED=cosine|1|slurm/joint.sbatch
+MODE=init,SEED=5,EPOCHS=200,NORM=per-machine,SCHED=cosine|1|slurm/joint.sbatch
+MODE=init,SEED=1,EPOCHS=200,NORM=per-machine,SCHED=cosine|2|slurm/joint.sbatch
+MODE=init,SEED=2,EPOCHS=200,NORM=per-machine,SCHED=cosine|2|slurm/joint.sbatch
+MODE=init,SEED=3,EPOCHS=200,NORM=per-machine,SCHED=cosine|2|slurm/joint.sbatch
+MODE=init,SEED=4,EPOCHS=200,NORM=per-machine,SCHED=cosine|2|slurm/joint.sbatch
+MODE=init,SEED=5,EPOCHS=200,NORM=per-machine,SCHED=cosine|2|slurm/joint.sbatch
+MODE=init,SEED=1,EPOCHS=200,NORM=per-machine,SCHED=cosine|3|slurm/joint.sbatch
+MODE=init,SEED=2,EPOCHS=200,NORM=per-machine,SCHED=cosine|3|slurm/joint.sbatch
+MODE=init,SEED=3,EPOCHS=200,NORM=per-machine,SCHED=cosine|3|slurm/joint.sbatch
+MODE=init,SEED=4,EPOCHS=200,NORM=per-machine,SCHED=cosine|3|slurm/joint.sbatch
+MODE=init,SEED=5,EPOCHS=200,NORM=per-machine,SCHED=cosine|3|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=1,EPOCHS=200,NORM=per-machine|1|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=2,EPOCHS=200,NORM=per-machine|1|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=3,EPOCHS=200,NORM=per-machine|1|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=4,EPOCHS=200,NORM=per-machine|1|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=5,EPOCHS=200,NORM=per-machine|1|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=1,EPOCHS=200,NORM=per-machine|2|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=2,EPOCHS=200,NORM=per-machine|2|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=3,EPOCHS=200,NORM=per-machine|2|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=4,EPOCHS=200,NORM=per-machine|2|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=5,EPOCHS=200,NORM=per-machine|2|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=1,EPOCHS=200,NORM=per-machine|3|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=2,EPOCHS=200,NORM=per-machine|3|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=3,EPOCHS=200,NORM=per-machine|3|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=4,EPOCHS=200,NORM=per-machine|3|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=5,EPOCHS=200,NORM=per-machine|3|slurm/joint.sbatch
+# L2-SP grid, alpha 1e-4 (matches fine-tuning on NSTX at 2600 discharges), seeds 1-3,
+# sizes 325..5200 (array 1..5); r325 s1 and r2600 s1 already done (job 79473)
+ALPHA=1e-4,SEED=2|1|slurm/l2sp.sbatch
+ALPHA=1e-4,SEED=3|1|slurm/l2sp.sbatch
+ALPHA=1e-4,SEED=1|2|slurm/l2sp.sbatch
+ALPHA=1e-4,SEED=2|2|slurm/l2sp.sbatch
+ALPHA=1e-4,SEED=3|2|slurm/l2sp.sbatch
+ALPHA=1e-4,SEED=1|3|slurm/l2sp.sbatch
+ALPHA=1e-4,SEED=2|3|slurm/l2sp.sbatch
+ALPHA=1e-4,SEED=3|3|slurm/l2sp.sbatch
+ALPHA=1e-4,SEED=2|4|slurm/l2sp.sbatch
+ALPHA=1e-4,SEED=3|4|slurm/l2sp.sbatch
+ALPHA=1e-4,SEED=1|5|slurm/l2sp.sbatch
+ALPHA=1e-4,SEED=2|5|slurm/l2sp.sbatch
+ALPHA=1e-4,SEED=3|5|slurm/l2sp.sbatch
+ALPHA=1e-4,SEED=1|6|slurm/l2sp.sbatch
+# MAST (section 3): from scratch and fine-tuned from the DIII-D model, paired subsets
+# splits/mast_train_r<K>_s<S>.txt, sizes 100..1600 (array 1..5), seeds 1-3
+MODE=scratch,SEED=1|1|slurm/mast.sbatch
+MODE=ft_d3d,SEED=1|1|slurm/mast.sbatch
+MODE=scratch,SEED=2|1|slurm/mast.sbatch
+MODE=ft_d3d,SEED=2|1|slurm/mast.sbatch
+MODE=scratch,SEED=3|1|slurm/mast.sbatch
+MODE=ft_d3d,SEED=3|1|slurm/mast.sbatch
+MODE=scratch,SEED=1|2|slurm/mast.sbatch
+MODE=ft_d3d,SEED=1|2|slurm/mast.sbatch
+MODE=scratch,SEED=2|2|slurm/mast.sbatch
+MODE=ft_d3d,SEED=2|2|slurm/mast.sbatch
+MODE=scratch,SEED=3|2|slurm/mast.sbatch
+MODE=ft_d3d,SEED=3|2|slurm/mast.sbatch
+MODE=scratch,SEED=1|3|slurm/mast.sbatch
+MODE=ft_d3d,SEED=1|3|slurm/mast.sbatch
+MODE=scratch,SEED=2|3|slurm/mast.sbatch
+MODE=ft_d3d,SEED=2|3|slurm/mast.sbatch
+MODE=scratch,SEED=3|3|slurm/mast.sbatch
+MODE=ft_d3d,SEED=3|3|slurm/mast.sbatch
+MODE=scratch,SEED=1|4|slurm/mast.sbatch
+MODE=ft_d3d,SEED=1|4|slurm/mast.sbatch
+MODE=scratch,SEED=2|4|slurm/mast.sbatch
+MODE=ft_d3d,SEED=2|4|slurm/mast.sbatch
+MODE=scratch,SEED=3|4|slurm/mast.sbatch
+MODE=ft_d3d,SEED=3|4|slurm/mast.sbatch
+MODE=scratch,SEED=1|5|slurm/mast.sbatch
+MODE=ft_d3d,SEED=1|5|slurm/mast.sbatch
+MODE=scratch,SEED=2|5|slurm/mast.sbatch
+MODE=ft_d3d,SEED=2|5|slurm/mast.sbatch
+MODE=scratch,SEED=3|5|slurm/mast.sbatch
+MODE=ft_d3d,SEED=3|5|slurm/mast.sbatch
+# MAST, all 3199 training discharges (array 6; SEED = training seed 43)
+MODE=scratch,SEED=1|6|slurm/mast.sbatch
+MODE=scratch,SEED=2|6|slurm/mast.sbatch
+MODE=scratch,SEED=3|6|slurm/mast.sbatch
+MODE=ft_d3d,SEED=1|6|slurm/mast.sbatch
+MODE=ft_d3d,SEED=2|6|slurm/mast.sbatch
+MODE=ft_d3d,SEED=3|6|slurm/mast.sbatch
+# MAST fine-tuned from the NSTX model (nstx_rt_init_rfull), same subsets, and all data
+MODE=ft_nstx,SEED=1|1|slurm/mast.sbatch
+MODE=ft_nstx,SEED=2|1|slurm/mast.sbatch
+MODE=ft_nstx,SEED=3|1|slurm/mast.sbatch
+MODE=ft_nstx,SEED=1|2|slurm/mast.sbatch
+MODE=ft_nstx,SEED=2|2|slurm/mast.sbatch
+MODE=ft_nstx,SEED=3|2|slurm/mast.sbatch
+MODE=ft_nstx,SEED=1|3|slurm/mast.sbatch
+MODE=ft_nstx,SEED=2|3|slurm/mast.sbatch
+MODE=ft_nstx,SEED=3|3|slurm/mast.sbatch
+MODE=ft_nstx,SEED=1|4|slurm/mast.sbatch
+MODE=ft_nstx,SEED=2|4|slurm/mast.sbatch
+MODE=ft_nstx,SEED=3|4|slurm/mast.sbatch
+MODE=ft_nstx,SEED=1|5|slurm/mast.sbatch
+MODE=ft_nstx,SEED=2|5|slurm/mast.sbatch
+MODE=ft_nstx,SEED=3|5|slurm/mast.sbatch
+MODE=ft_nstx,SEED=1|6|slurm/mast.sbatch
+MODE=ft_nstx,SEED=2|6|slurm/mast.sbatch
+MODE=ft_nstx,SEED=3|6|slurm/mast.sbatch
+# MAST fine-tuned from the all-data joint model: held by the feeder until that model is evaluated
+MODE=ft_joint,SEED=1,AFTER=joint_init_rfull_s1_pm_e200_cos|1|slurm/mast.sbatch
+MODE=ft_joint,SEED=2,AFTER=joint_init_rfull_s1_pm_e200_cos|1|slurm/mast.sbatch
+MODE=ft_joint,SEED=3,AFTER=joint_init_rfull_s1_pm_e200_cos|1|slurm/mast.sbatch
+MODE=ft_joint,SEED=1,AFTER=joint_init_rfull_s1_pm_e200_cos|2|slurm/mast.sbatch
+MODE=ft_joint,SEED=2,AFTER=joint_init_rfull_s1_pm_e200_cos|2|slurm/mast.sbatch
+MODE=ft_joint,SEED=3,AFTER=joint_init_rfull_s1_pm_e200_cos|2|slurm/mast.sbatch
+MODE=ft_joint,SEED=1,AFTER=joint_init_rfull_s1_pm_e200_cos|3|slurm/mast.sbatch
+MODE=ft_joint,SEED=2,AFTER=joint_init_rfull_s1_pm_e200_cos|3|slurm/mast.sbatch
+MODE=ft_joint,SEED=3,AFTER=joint_init_rfull_s1_pm_e200_cos|3|slurm/mast.sbatch
+MODE=ft_joint,SEED=1,AFTER=joint_init_rfull_s1_pm_e200_cos|4|slurm/mast.sbatch
+MODE=ft_joint,SEED=2,AFTER=joint_init_rfull_s1_pm_e200_cos|4|slurm/mast.sbatch
+MODE=ft_joint,SEED=3,AFTER=joint_init_rfull_s1_pm_e200_cos|4|slurm/mast.sbatch
+MODE=ft_joint,SEED=1,AFTER=joint_init_rfull_s1_pm_e200_cos|5|slurm/mast.sbatch
+MODE=ft_joint,SEED=2,AFTER=joint_init_rfull_s1_pm_e200_cos|5|slurm/mast.sbatch
+MODE=ft_joint,SEED=3,AFTER=joint_init_rfull_s1_pm_e200_cos|5|slurm/mast.sbatch
+MODE=ft_joint,SEED=1,AFTER=joint_init_rfull_s1_pm_e200_cos|6|slurm/mast.sbatch
+MODE=ft_joint,SEED=2,AFTER=joint_init_rfull_s1_pm_e200_cos|6|slurm/mast.sbatch
+# MAST radius model (missing chords on MAST), all data
+MODE=chord_d3d,SEED=1|6|slurm/mast.sbatch
+MODE=chord_d3d,SEED=2|6|slurm/mast.sbatch
+MODE=chord_d3d,SEED=3|6|slurm/mast.sbatch
+# joint training (cosine lr), larger sizes
+MODE=init,SEED=1,EPOCHS=200,NORM=per-machine,SCHED=cosine|4|slurm/joint.sbatch
+MODE=init,SEED=2,EPOCHS=200,NORM=per-machine,SCHED=cosine|4|slurm/joint.sbatch
+MODE=init,SEED=3,EPOCHS=200,NORM=per-machine,SCHED=cosine|4|slurm/joint.sbatch
+MODE=init,SEED=4,EPOCHS=200,NORM=per-machine,SCHED=cosine|4|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=1,EPOCHS=200,NORM=per-machine|4|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=2,EPOCHS=200,NORM=per-machine|4|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=3,EPOCHS=200,NORM=per-machine|4|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=4,EPOCHS=200,NORM=per-machine|4|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=5,EPOCHS=200,NORM=per-machine|4|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=1,EPOCHS=200,NORM=per-machine|5|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=2,EPOCHS=200,NORM=per-machine|5|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=3,EPOCHS=200,NORM=per-machine|5|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=4,EPOCHS=200,NORM=per-machine|5|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=5,EPOCHS=200,NORM=per-machine|5|slurm/joint.sbatch
+#SUPERSEDED(plateau lr) MODE=init,SEED=1,EPOCHS=200,NORM=per-machine|6|slurm/joint.sbatch
+# Section 1: joint training from scratch (J-scratch), DIII-D recipe, NSTX share 0.5  [dropped for now, backlog: 2026-12-07]
+#BACKLOG MODE=scratch,SEED=1|1|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=2|1|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=3|1|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=4|1|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=5|1|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=1|2|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=2|2|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=3|2|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=4|2|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=5|2|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=1|3|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=2|3|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=3|3|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=4|3|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=5|3|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=1|4|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=2|4|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=3|4|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=4|4|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=5|4|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=1|5|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=2|5|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=3|5|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=4|5|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=5|5|slurm/joint.sbatch
+#BACKLOG MODE=scratch,SEED=1|6|slurm/joint.sbatch
 # Section 1: NSTX-share ablation at 1300 discharges, seed 1 (share 0.5 is in the grid)
-MODE=init,SEED=1,FRAC=0.25|3|slurm/joint.sbatch
-MODE=init,SEED=1,FRAC=0.75|3|slurm/joint.sbatch
+# 2026-12-07: L2-SP sweep (alpha 1e-4 / 1e-3 submitted directly as 79473 / 79474), seeds 1 and 2
+# of the radius model (variant 2 ft_pos, all NSTX data)
+ALPHA=1e-2,SEED=1|1,4|slurm/l2sp.sbatch
+SEED=1|2|slurm/chord_train.sbatch
+SEED=2|2|slurm/chord_train.sbatch
+# 2026-12-11: missing-chord evaluation on the MAST test list (~50 min each), first
+TESTLIST=splits/mast_test.txt,MODELS=mast_chord_d3d_rfull_s1|0|slurm/chord_test.sbatch
+TESTLIST=splits/mast_test.txt,MODELS=mast_chord_d3d_rfull_s2|0|slurm/chord_test.sbatch
+TESTLIST=splits/mast_test.txt,MODELS=mast_chord_d3d_rfull_s3|0|slurm/chord_test.sbatch
+#gpu-test pieces (slurm/tmp/submit_chord_ftd3d_gputest.sh): TESTLIST=splits/mast_test.txt,MODELS=mast_ft_d3d_rfull_s1|0|slurm/chord_test.sbatch
+#gpu-test pieces (slurm/tmp/submit_chord_ftd3d_gputest.sh): TESTLIST=splits/mast_test.txt,MODELS=mast_ft_d3d_rfull_s2|0|slurm/chord_test.sbatch
+#gpu-test pieces (slurm/tmp/submit_chord_ftd3d_gputest.sh): TESTLIST=splits/mast_test.txt,MODELS=mast_ft_d3d_rfull_s3|0|slurm/chord_test.sbatch
+MODE=ft_joint,SEED=3,AFTER=joint_init_rfull_s1_pm_e200_cos,WALL=05:30:00|6|slurm/mast.sbatch
+# 2026-12-11: shortest runs first, so that as many runs as possible finish soon:
+# joint ablation at 1300 (~5-9 h), joint 2600 draw 5 (~14 h), the DIII-D-only control
+# (~20 h; held: remove #HOLD to release), joint 5200 (~27 h each). The MAST runs from
+# the joint model (0.5-3.5 h) stay ahead of these, smallest size first.
+MODE=init,SEED=1,EPOCHS=200,NORM=per-machine,SCHED=cosine,FRAC=0.25,WALL=08:30:00|3|slurm/joint.sbatch
+MODE=init,SEED=1,EPOCHS=200,NORM=per-machine,SCHED=cosine,FRAC=0.75,WALL=08:30:00|3|slurm/joint.sbatch
+MODE=init,SEED=5,EPOCHS=200,NORM=per-machine,SCHED=cosine,WALL=15:00:00|4|slurm/joint.sbatch
+#HOLD SEED=1,WALL=20:00:00|0|slurm/d3d_control.sbatch
+MODE=init,SEED=1,EPOCHS=200,NORM=per-machine,SCHED=cosine,WALL=30:00:00|5|slurm/joint.sbatch
+MODE=init,SEED=2,EPOCHS=200,NORM=per-machine,SCHED=cosine,WALL=30:00:00|5|slurm/joint.sbatch
+MODE=init,SEED=3,EPOCHS=200,NORM=per-machine,SCHED=cosine,WALL=30:00:00|5|slurm/joint.sbatch
+MODE=init,SEED=4,EPOCHS=200,NORM=per-machine,SCHED=cosine,WALL=30:00:00|5|slurm/joint.sbatch
+MODE=init,SEED=5,EPOCHS=200,NORM=per-machine,SCHED=cosine,WALL=30:00:00|5|slurm/joint.sbatch

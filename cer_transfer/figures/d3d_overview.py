@@ -178,7 +178,7 @@ def draw_trace(ax, f, c, t, sc, a, b, ms, lw, on_all=None, tmark=None):
 
 
 # chords that view the 330L beam (all others: 30L); the two groups report v_tor with
-# opposite sign, so the profile lines are drawn per group
+# opposite sign (made counter-clockwise positive after loading); profile lines per group
 BEAM_330 = {7, 8, 9, 10, 11, 12, 13, 14, 15, 22, 23, 40, 41, 42, 43, 44, 45, 46, 47}  # t08-t16, t23, t24, t41-t48
 
 
@@ -230,6 +230,12 @@ def main():
     args = p.parse_args()
 
     d = load_predictions(args.preds)
+    # sign convention of the paper: v_tor > 0 = counter-clockwise seen from above. The fits
+    # report the line-of-sight sign: the 30L chords see the (co-current, counter-clockwise)
+    # rotation as negative, the 330L chords as positive
+    ccw = np.array([1.0 if c in BEAM_330 else -1.0 for c in range(d.C)])[:, None]
+    d.y[..., 1] *= ccw
+    d.pred[..., 1] *= ccw
     L = np.load(args.lengths)
     files, lengths = [str(f) for f in L["files"]], L["T"]
     per = split_dump(d, lengths)
@@ -247,6 +253,8 @@ def main():
     stats, r2c = {}, {}
     for t, name in enumerate(TARGETS):
         y, pr = d.y[..., t], d.pred[..., t]
+        if name == "vtor":  # scores on the line-of-sight sign the model was trained on
+            y, pr = y * ccw, pr * ccw
         ok = np.isfinite(y) & np.isfinite(pr)
         cons = ok & (cls[t] == 0)
         sc = style.TARGET_SCALE[name]

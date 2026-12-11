@@ -21,7 +21,9 @@ second machine DIII-D (all training discharges).
 ``DIR`` as a training list means the machine's default training directory (configs.py).
 Batch size and subsequence length are set per machine (defaults: NSTX 32 x 64 frames,
 DIII-D 8 x 256 frames, the settings of the existing runs; both 2048 frames per batch).
-Target normalisation is pooled over all training targets of all machines.
+Target normalisation: pooled over all training targets of all machines (--norm pooled,
+default), or one per machine (--norm per-machine: each batch is normalised with the statistics
+of its machine, as fine-tuning uses the target machine's own; the checkpoint keeps both).
 The model must be causal: a non-causal --init / --arch-from checkpoint is refused.
 """
 
@@ -43,6 +45,7 @@ from cer_transfer.models import build_model, load_state_allow_new_chord_params
 from cer_transfer.training import (
     Trainer,
     compute_norm_stats_joint,
+    compute_norm_stats_per_machine,
     load_checkpoint,
     load_resume_checkpoint,
     set_random_seed,
@@ -75,6 +78,11 @@ def main():
     p.add_argument("--weight-decay", type=float, default=0.05)
     p.add_argument("--epochs", type=int, default=300)
     p.add_argument("--patience", type=int, default=50)
+    p.add_argument("--lr-schedule", choices=("plateau", "cosine"), default="plateau",
+                   help="plateau: halve the lr when the anchor validation score stalls for 10 "
+                        "epochs; cosine: decay from --lr to 0 over --epochs")
+    p.add_argument("--norm", choices=("pooled", "per-machine"), default="pooled",
+                   help="target normalisation: pooled over the machines, or one per machine")
     p.add_argument("--accumulation-steps", type=int, default=8)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--num-workers", type=int, default=8)
@@ -114,12 +122,15 @@ def main():
 
     model = build_model(machines[0], model_cfg)
     norm_stats, best, start_epoch, opt_state, sch_state = None, None, 0, None, None
+    stats_by_machine = None
     if resume:
         if src.get("finished"):
             print(f"{a.checkpoint} finished ({src['finished']}); nothing to resume")
             return
         model.load_state_dict(src["model_state"])
         norm_stats, best = src["norm_stats"], src["best_score"]
+        if src.get("norm_stats_by_machine"):
+            stats_by_machine = [src["norm_stats_by_machine"][m.name] for m in machines]
         start_epoch = src["epoch"] + 1
         opt_state, sch_state = src.get("optimizer_state"), src.get("scheduler_state")
         print(f"resumed {a.checkpoint} at epoch {start_epoch}")
@@ -133,6 +144,7 @@ def main():
         lr=a.lr, weight_decay=a.weight_decay, batch_size=bs[0], subseq_len=sub[0],
         num_epochs=a.epochs, patience=a.patience, accumulation_steps=a.accumulation_steps,
         seed=a.seed, num_workers=a.num_workers, scheduler_monitor="val_score",
+        lr_schedule=a.lr_schedule,
         randconv=a.randconv, randconv_max_shift=a.randconv_max_shift,
         consistency_w=a.consistency_w, chord_drop_max=a.chord_drop_max,
         chord_drop_block_p=a.chord_drop_block_p, chord_drop_loss=a.chord_drop_loss,
@@ -165,16 +177,24 @@ def main():
     print(f"epoch: {len(sampler)} batches, anchor share {a.anchor_frac}")
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    if norm_stats is None:
-        norm_stats = compute_norm_stats_joint(sets, tuple(machines[0].targets))
-    print("normalisation (pooled): "
-          + ", ".join(f"{k} {float(v):.4g}" for k, v in norm_stats.items()))
+    if a.norm == "per-machine":
+        if stats_by_machine is None:
+            stats_by_machine = compute_norm_stats_per_machine(sets, tuple(machines[0].targets))
+        norm_stats = stats_by_machine[0]
+        for m, st in zip(machines, stats_by_machine):
+            print(f"normalisation ({m.name}): "
+                  + ", ".join(f"{k} {float(v):.4g}" for k, v in st.items()))
+    else:
+        if norm_stats is None:
+            norm_stats = compute_norm_stats_joint(sets, tuple(machines[0].targets))
+        print("normalisation (pooled): "
+              + ", ".join(f"{k} {float(v):.4g}" for k, v in norm_stats.items()))
     trainer = Trainer(
         model, machines[0], model_cfg, train_cfg,
         optimizer=optim.AdamW(model.parameters(), lr=a.lr, weight_decay=a.weight_decay),
         device=device, checkpoint_path=a.checkpoint, norm_stats=norm_stats,
         initial_best_score=best, start_epoch=start_epoch, optimizer_state=opt_state,
-        scheduler_state=sch_state, machines=machines,
+        scheduler_state=sch_state, machines=machines, norm_stats_by_machine=stats_by_machine,
         early_stop_counter=src.get("es_counter", 0) if resume else 0,
         loggers=[CSVLogger(a.checkpoint.with_suffix(".metrics.csv"))],
         log_extra={"phase": "joint"},

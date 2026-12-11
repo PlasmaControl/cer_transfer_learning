@@ -54,7 +54,9 @@ def load_model(
     machine = get_machine(name)
     model = build_model(machine, cfg).to(device).eval()
     model.load_state_dict(ckpt["model_state"])
-    stats = {k: v.to(device) for k, v in ckpt["norm_stats"].items()}
+    # joint training with one normalisation per machine: the statistics of this machine
+    by_machine = ckpt.get("norm_stats_by_machine") or {}
+    stats = {k: v.to(device) for k, v in by_machine.get(name, ckpt["norm_stats"]).items()}
     return SimpleNamespace(
         model=model,
         machine=machine,

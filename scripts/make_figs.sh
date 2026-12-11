@@ -122,7 +122,7 @@ BO_M=${BEAMOFF_MACHINE:-}; BO_K=$K
 # PAPER: the DIII-D model (zero-shot, label-free readout) and the fine-tuned model in the same
 # panels; BEAMOFF_CK2="" drops the second one
 BO_CK2=${BEAMOFF_CK2-cer_ckpts/${FTP}_rfull.pt}; [ -z "$BO_CK2" ] || [ -f "$BO_CK2" ] || BO_CK2=""
-BO_RO=${BEAMOFF_READOUT-cer_ckpts/d3d_fixed_dg_rt_labelfree_nstx.npz}   # label-free readout of the DIII-D model (make_paper.sh READOUT)
+BO_RO=${BEAMOFF_READOUT-cer_ckpts/d3d_fixed_dg_rt_labelfree_phys_nstx.npz}   # label-free readout of the DIII-D model (make_paper.sh READOUT)
 case "$(basename "$BO_CK")" in d3d*) BO_M=${BO_M:-nstx}; BO_K="";; esac
 # PAPER: (a, b) test discharges 135660 (chord 0) and 116861 (chord 4), chosen from
 # cer_transfer.analysis.beamoff_bridge: long flat-top gaps where the model matches the fits
@@ -159,20 +159,25 @@ $RUN -m cer_transfer.figures.plots curves --csv $D3D_METRICS \
 FT=(); SC=()
 for k in 325 650 1300 2600 5200 full; do
   n=$k; [ $k = full ] && n=7307
-  [ -f cer_ckpts/${FTP}_r$k.metrics.csv ]      && FT+=("$n:cer_ckpts/${FTP}_r$k.metrics.csv")
+  # paired draws only: the seeded subsets s1..s5 are identical for both models; the unseeded
+  # run of a size is used only where no seeded draws exist (e.g. all 7307 discharges)
+  ls cer_ckpts/${FTP}_r${k}_s*.metrics.csv >/dev/null 2>&1 && SEEDED=1 || SEEDED=""
+  [ -z "$SEEDED" ] && [ -f cer_ckpts/${FTP}_r$k.metrics.csv ] && FT+=("$n:cer_ckpts/${FTP}_r$k.metrics.csv")
   for f in cer_ckpts/${FTP}_r${k}_s*.metrics.csv; do [ -f "$f" ] && FT+=("$n:$f"); done   # repeated draws -> error bars
-  [ -f cer_ckpts/${SCP}_r$k.metrics.csv ] && SC+=("$n:cer_ckpts/${SCP}_r$k.metrics.csv")
+  [ -z "$SEEDED" ] && [ -f cer_ckpts/${SCP}_r$k.metrics.csv ] && SC+=("$n:cer_ckpts/${SCP}_r$k.metrics.csv")
   for f in cer_ckpts/${SCP}_r${k}_s*.metrics.csv; do [ -f "$f" ] && SC+=("$n:$f"); done
 done
 Z=gallery/paper/zero_shot_val.csv
 if [ ${#FT[@]} -gt 0 ]; then
   [ -f $Z ] || echo "note: $Z missing - scaling figure without the zero-shot line (run scripts/make_paper.sh)"
-  # label efficiency: (a, b) R^2 of T_i and v_tor vs discharges, (c) 116939 core chord at 325
+  # label efficiency: (a, b) validation median |error| of T_i and v_tor vs discharges (R^2 if
+  # the MAE table is absent; it is written by cer_transfer.analysis.scaling_mae), (c) 116939 core chord at 325
+  MAEV=gallery/paper/scaling_mae_val.csv
   have gallery/e116939_${FTP}_r325.npz gallery/e116939_${SCP}_r325.npz $R/chords_Rtan_116939.csv && [ -n "$SC" ] && \
   $RUN -m cer_transfer.figures.plots scaling_targets --out figs --out-name scaling_and_transfer_event \
       --runs-label "DIII-D+NSTX model" --scratch-label "$NAME_SCR" --zero-shot-label "$NAME_ZS" \
       --runs "${FT[@]}" --scratch "${SC[@]}" \
-      $([ -f $Z ] && echo "--zero-shot-csv $Z --zero-shot-column r2_protocol") \
+      $([ -f $Z ] && echo "--zero-shot-csv $Z --zero-shot-column r2_protocol") $([ -f $MAEV ] && echo "--mae-csv $MAEV") \
       --trace-preds gallery/e116939_${FTP}_r325.npz --trace-preds2 gallery/e116939_${SCP}_r325.npz \
       --trace-label "$NAME_FT_325" --trace-label2 "$NAME_SCR_325" $(SF=$(shotany 116939); echo ${SF:+--trace-shot $SF}) \
       --trace-chords $R/chords_Rtan_116939.csv --trace-x 1.10 --trace-x-ti 1.28 --trace-t-offset $OFF   # T_i: chord 15; on the core chords (<= 1.23 m) the 325-discharge fine-tuned model misses the T_i peak at 0.405 s that the scratch model follows

@@ -1,5 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=cer_agn_scaling
+#SBATCH --account=kolemen
 #SBATCH --output=/dev/null   # redirected below into slurm/logs/
 #SBATCH --error=/dev/null
 #SBATCH --nodes=1

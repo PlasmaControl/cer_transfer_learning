@@ -88,6 +88,33 @@ def fetch_one(fs, shot: int, out: Path, with_fits: bool) -> dict:
     return info
 
 
+def fetch_anb(fs, shot: int, out: Path, with_fits: bool = False) -> dict:
+    """Beam power of the two neutral beams (FairMAST ``anb``): ``<out>/anb_<shot>.npz`` with
+    ``time`` and ``ss_power`` (south beam), ``sw_power`` (south-west beam), total injected
+    power in MW. The SS view of ``act`` sees the south beam, the SW view the south-west one."""
+    dst = out / f"anb_{shot}.npz"
+    if dst.exists():
+        return {"shot": shot, "status": "exists"}
+    import zarr
+
+    try:
+        g = zarr.open_group(fs.get_mapper(f"mast/level1/shots/{shot}.zarr/anb"), mode="r")
+    except Exception as e:  # noqa: BLE001
+        if "not found" in str(e).lower() or isinstance(e, KeyError):
+            return {"shot": shot, "status": "no_anb"}
+        raise
+    keys = set(g.array_keys())
+    arr = {"time": np.asarray(g["time"][...], np.float32)}
+    for v in VIEWS:
+        k = f"{v}_sum_power"
+        arr[f"{v}_power"] = (np.asarray(g[k][...], np.float32) if k in keys
+                             else np.zeros_like(arr["time"]))
+    tmp = dst.with_suffix(".tmp.npz")
+    np.savez_compressed(tmp, **arr)
+    os.replace(tmp, dst)
+    return {"shot": shot, "status": "ok", "frames": arr["time"].size}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -99,6 +126,9 @@ def main():
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--with-fits", type=int, default=0,
                     help="also store the fitted spectra for the first N shots")
+    ap.add_argument("--group", choices=["act", "anb"], default="act",
+                    help="act: CXRS spectra and fits; anb: beam power (shots with act data "
+                         "in <out>/manifest.csv only, unless --shots)")
     a = ap.parse_args()
 
     import s3fs
@@ -112,12 +142,17 @@ def main():
         shots = sorted(int(x) for x in s.loc[s.name == "act", "shot_id"].unique())
     else:
         sys.exit("give --shots or --shots-from-meta")
+    if a.group == "anb" and not a.shots:  # only shots whose act data were fetched
+        with (a.out / "manifest.csv").open() as fh:
+            have = {int(r["shot"]) for r in csv.DictReader(fh) if r["status"] == "ok"}
+        shots = [s for s in shots if s in have]
     if a.limit:
         shots = shots[: a.limit]
     a.out.mkdir(parents=True, exist_ok=True)
     fits_for = set(shots[: a.with_fits])
 
-    man = a.out / "manifest.csv"
+    man = a.out / ("manifest.csv" if a.group == "act" else "manifest_anb.csv")
+    fetch = fetch_one if a.group == "act" else fetch_anb
     done = set()
     if man.exists():
         with man.open() as fh:
@@ -133,7 +168,7 @@ def main():
         w = csv.DictWriter(fh, fieldnames=fields)
         if new:
             w.writeheader()
-        futs = {ex.submit(fetch_one, fs, s, a.out, s in fits_for): s for s in todo}
+        futs = {ex.submit(fetch, fs, s, a.out, s in fits_for): s for s in todo}
         for i, f in enumerate(as_completed(futs), 1):
             s = futs[f]
             try:

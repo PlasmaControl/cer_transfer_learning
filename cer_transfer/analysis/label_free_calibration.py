@@ -79,11 +79,11 @@ def broaden(x, sigma_nm, disp):
     )
 
 
-def make_preprocessors(m):
-    """One causal Preprocessor (+ broadening) per pass for a loaded model."""
+def make_preprocessors(m, passes=None):
+    """One causal Preprocessor (+ broadening) per pass for a loaded model (default: PASSES)."""
     return [
         (Preprocessor(m.machine, m.config.resample_w, w_scale=sc, w_shift=s, causal=True), b)
-        for s, sc, b in PASSES
+        for s, sc, b in (PASSES if passes is None else passes)
     ]
 
 
@@ -117,23 +117,30 @@ def apply_readout(r, P, C, n_chords):
     return ((F - r["mu"]) / r["sd"]) @ r["w"] + r["ymean"]
 
 
-def save_readout(path, readouts, checkpoint):
-    """Store the per-target readouts (keys 'ti', 'vtor') with their passes."""
+def save_readout(path, readouts, checkpoint, passes=None, sigma_pass=None):
+    """Store the per-target readouts (keys 'ti', 'vtor') with their passes and the pass
+    whose network sigma is reported per target."""
+    passes = PASSES if passes is None else passes
+    sigma_pass = ZERO_SHOT_PASS if sigma_pass is None else sigma_pass
     np.savez(
         path,
-        passes=np.array(PASSES, dtype=float),
+        passes=np.array(passes, dtype=float),
         checkpoint=str(checkpoint),
-        **{f"{k}_{q}": v for k, r in readouts.items() for q, v in r.items()},
+        **{f"sigma_pass_{k}": int(v) for k, v in sigma_pass.items()},
+        **{f"{k}_{q}": v for k, r in readouts.items() if k in ("ti", "vtor") for q, v in r.items()},
     )
 
 
 def load_readout(path):
-    """Readouts saved by ``save_readout`` -> {'ti': params, 'vtor': params}."""
+    """Readouts saved by ``save_readout`` -> {'ti': params, 'vtor': params, 'passes': [...],
+    'sigma_pass': {'ti': i, 'vtor': j}}. Files without sigma_pass use ZERO_SHOT_PASS."""
     z = np.load(path, allow_pickle=False)
-    if [tuple(p) for p in z["passes"]] != [tuple(map(float, p)) for p in PASSES]:
-        raise ValueError(f"{path}: passes differ from this module's PASSES")
-    return {k: {q: z[f"{k}_{q}"] for q in ("mu", "sd", "w")} | {"ymean": float(z[f"{k}_ymean"])}
-            for k in ("ti", "vtor")}
+    r = {k: {q: z[f"{k}_{q}"] for q in ("mu", "sd", "w")} | {"ymean": float(z[f"{k}_ymean"])}
+         for k in ("ti", "vtor")}
+    r["passes"] = [(int(round(s)), float(sc), float(b)) for s, sc, b in z["passes"]]
+    r["sigma_pass"] = {k: int(z[f"sigma_pass_{k}"]) if f"sigma_pass_{k}" in z else ZERO_SHOT_PASS[k]
+                       for k in ("ti", "vtor")}
+    return r
 
 
 def predict_file_label_free(m, path, readouts):
@@ -149,12 +156,13 @@ def predict_file_label_free(m, path, readouts):
     if mc.input_channel_indices is not None:
         x = x[list(mc.input_channel_indices)]
     disp = float(np.abs(np.median(np.diff(np.asarray(d["wavelength_nm"], np.float64)))))
-    mus, sgs = run_passes(m, make_preprocessors(m), x, disp)
+    mus, sgs = run_passes(m, make_preprocessors(m, readouts.get("passes")), x, disp)
     C, T = mus.shape[:2]
     chord = np.broadcast_to(np.arange(C)[:, None], (C, T)).reshape(-1)
     flat = mus.reshape(C * T, *mus.shape[2:])
     pred = np.stack([apply_readout(readouts[k], flat, chord, mc.n_chords) for k in ("ti", "vtor")], -1)
-    psig = np.stack([sgs[:, :, j, ZERO_SHOT_PASS[k]] for j, k in enumerate(("ti", "vtor"))], -1)
+    sp = readouts.get("sigma_pass", ZERO_SHOT_PASS)
+    psig = np.stack([sgs[:, :, j, sp[k]] for j, k in enumerate(("ti", "vtor"))], -1)
     scale = np.asarray(mc.target_scale, np.float32)
     y = np.asarray(d["target"], np.float32) * scale
     sig = np.asarray(d["target_error"], np.float32) * scale

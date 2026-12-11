@@ -27,7 +27,8 @@ RUN="pixi run --frozen python -u"
 D3D=${D3D:-cer_ckpts/d3d_fixed_dg_rt.pt}   # causal DIII-D model
 # READOUT=<npz> (cer_transfer.analysis.label_free_calibration --save-readout): every evaluation of
 # the DIII-D model (validation and test dumps, 115600, beam-off figure) uses model + label-free readout
-READOUT=${READOUT-cer_ckpts/d3d_fixed_dg_rt_labelfree_nstx.npz}; RO=${READOUT:+--readout $READOUT}
+# default: calibrations and readout set on physics estimates only (label_free_select), no NSTX target
+READOUT=${READOUT-cer_ckpts/d3d_fixed_dg_rt_labelfree_phys_nstx.npz}; RO=${READOUT:+--readout $READOUT}
 NSTX=${NSTX:-cer_ckpts/nstx_rt_init_rfull.pt}   # causal, fine-tuned from D3D
 # ladder prefix follows the NSTX model name (nstx_agn_ft_rfull -> nstx_agn_ft; nstx_fixed_ft_rfull -> nstx_fixed_ft)
 FTP_DEF=$(basename "$NSTX" .pt); FTP=${FTP:-${FTP_DEF%_rfull}}   # FTP=... overrides (stand-in NSTX models)

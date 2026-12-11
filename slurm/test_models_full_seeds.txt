@@ -1,0 +1,4 @@
+nstx_rt_init_rfull_s2
+nstx_rt_init_rfull_s3
+nstx_scratch64_rfull_s2
+nstx_scratch64_rfull_s3

@@ -285,6 +285,12 @@ def compute_norm_stats_joint(datasets, targets: tuple[str, ...]) -> dict[str, to
     return _stats_from_sums(*tot, targets)
 
 
+def compute_norm_stats_per_machine(datasets, targets: tuple[str, ...]) -> list[dict[str, torch.Tensor]]:
+    """Per-target mean/std of each dataset separately (joint training with one normalisation
+    per machine, as fine-tuning computes the target machine's own statistics)."""
+    return [_stats_from_sums(*_target_sums(ds, targets), targets) for ds in datasets]
+
+
 def _stats_from_sums(sums, sqs, cnts, targets):
     stats = {}
     for i, t in enumerate(targets):
@@ -449,20 +455,38 @@ class Trainer:
         loggers: Optional[list] = None,
         log_extra: Optional[dict] = None,
         machines: Optional[list] = None,
+        norm_stats_by_machine: Optional[list] = None,
+        l2sp_ref: Optional[dict] = None,
+        l2sp_alpha: float = 0.0,
     ):
         self.model = model.to(device)
+        # L2-SP (Li et al. 2018): penalty alpha * sum ||w - w_source||^2 over the parameters
+        # that the source model has, added to the training loss of every batch
+        self._l2sp = None
+        if l2sp_ref and l2sp_alpha > 0:
+            named = dict(self.model.named_parameters())
+            self._l2sp = [(named[k], v.to(device)) for k, v in l2sp_ref.items() if k in named]
+            self._l2sp_alpha = float(l2sp_alpha)
         self.machine = machine
         self.model_config = model_config
         self.cfg = train_config
         self.optimizer = optimizer
         self.criterion = MaskedGaussianNLL()
         self.scheduler_monitor = getattr(train_config, "scheduler_monitor", "val_loss")
-        self.scheduler = optim.lr_scheduler.ReduceLROnPlateau(
-            optimizer,
-            mode="max" if self.scheduler_monitor == "val_score" else "min",
-            factor=0.5,
-            patience=train_config.scheduler_patience,
-        )
+        self.lr_schedule = getattr(train_config, "lr_schedule", "plateau")
+        if self.lr_schedule == "cosine":
+            self.scheduler = optim.lr_scheduler.CosineAnnealingLR(
+                optimizer, T_max=train_config.num_epochs, eta_min=0.0
+            )
+        elif self.lr_schedule == "plateau":
+            self.scheduler = optim.lr_scheduler.ReduceLROnPlateau(
+                optimizer,
+                mode="max" if self.scheduler_monitor == "val_score" else "min",
+                factor=0.5,
+                patience=train_config.scheduler_patience,
+            )
+        else:
+            raise ValueError(f"unknown lr_schedule {self.lr_schedule!r}")
         self.device = device
         self.augment = (
             AugmentationPipeline(
@@ -486,6 +510,13 @@ class Trainer:
         self.norm_stats = (
             {k: v.to(device) for k, v in norm_stats.items()} if norm_stats else None
         )
+        # joint training with one normalisation per machine: entry i for ``machines[i]``;
+        # validation runs on machines[0], whose statistics are ``norm_stats``
+        self._stats_by_mid = None
+        if norm_stats_by_machine:
+            self._stats_by_mid = [{k: v.to(device) for k, v in st.items()}
+                                  for st in norm_stats_by_machine]
+            self.norm_stats = self._stats_by_mid[0]
         self.early_stopping = EarlyStopping(
             patience=train_config.patience,
             best_score=initial_best_score,
@@ -494,7 +525,12 @@ class Trainer:
         self.early_stopping.counter = early_stop_counter  # resumed from a last epoch
         if optimizer_state is not None:
             self.optimizer.load_state_dict(optimizer_state)
-        if scheduler_state is not None:
+        if scheduler_state is not None and self.lr_schedule == "cosine":
+            if "T_max" in scheduler_state:  # resumed cosine run
+                self.scheduler.load_state_dict(scheduler_state)
+            else:  # e.g. the source model's plateau state: start the cosine fresh
+                print("note: source scheduler state is not cosine; cosine starts fresh")
+        elif scheduler_state is not None:
             if scheduler_state.get("mode") == self.scheduler.mode:
                 self.scheduler.load_state_dict(scheduler_state)
             else:
@@ -522,6 +558,15 @@ class Trainer:
         self.epoch = start_epoch
 
     # -- helpers for joint training and chord dropout ------------------------
+
+    def _stats_extra(self) -> dict:
+        """Checkpoint key ``norm_stats_by_machine`` {machine name: statistics} when every
+        machine has its own normalisation (read by inference.load_model)."""
+        if not self._stats_by_mid:
+            return {}
+        return {"norm_stats_by_machine": {
+            m.name: {k: v.cpu() for k, v in st.items()}
+            for m, st in zip(self.machines, self._stats_by_mid)}}
 
     def _unpack(self, batch):
         """(inputs, targets, t_err, moments) and the machine index of a batch; switches
@@ -594,14 +639,15 @@ class Trainer:
                 # the consistency views below must miss the same chords
                 clean = clean * keep[:, :, None, None].to(clean.dtype)
             mu, sigma = self.model(inputs, moments_d, chord_mask=chord_mask)
+            stats = self._stats_by_mid[mid] if self._stats_by_mid else self.norm_stats
             targets_n = normalize_targets(
-                targets, self.norm_stats, self.machine.targets
+                targets, stats, self.machine.targets
             )
             err_n = None
             if getattr(self.cfg, "noise_aware_nll", False):
                 err_n = normalize_sigmas(
                     t_err.to(self.device, non_blocking=True),
-                    self.norm_stats,
+                    stats,
                     self.machine.targets,
                 )
             loss = self.criterion(mu, sigma, targets_n, err_n)
@@ -619,6 +665,9 @@ class Trainer:
                     mus.append(m_)
                     sigs.append(s_)
                 loss = loss + cw * gaussian_consistency_loss(mus, sigs)
+            if self._l2sp is not None:
+                loss = loss + self._l2sp_alpha * sum(
+                    ((p - p0) ** 2).sum() for p, p0 in self._l2sp)
             loss = loss / accum
             loss.backward()
             if (k + 1) % accum == 0:
@@ -755,11 +804,14 @@ class Trainer:
             train_loss = self._train_epoch(train_loader)
             metrics = self.validate(val_loader)
             epoch_seconds = _time.time() - _t0
-            self.scheduler.step(
-                metrics["score"]
-                if self.scheduler_monitor == "val_score"
-                else metrics["val_loss"]
-            )
+            if self.lr_schedule == "cosine":
+                self.scheduler.step()
+            else:
+                self.scheduler.step(
+                    metrics["score"]
+                    if self.scheduler_monitor == "val_score"
+                    else metrics["val_loss"]
+                )
 
             is_best = self.early_stopping.step(metrics["score"])
             if is_best and self.checkpoint_path is not None:
@@ -773,6 +825,7 @@ class Trainer:
                     epoch=self.epoch,
                     optimizer_state=self.optimizer.state_dict(),
                     scheduler_state=self.scheduler.state_dict(),
+                    extra=self._stats_extra(),
                 )
 
             log = {
@@ -809,7 +862,7 @@ class Trainer:
                     epoch=self.epoch,
                     optimizer_state=self.optimizer.state_dict(),
                     scheduler_state=self.scheduler.state_dict(),
-                    extra={"es_counter": self.early_stopping.counter},
+                    extra={"es_counter": self.early_stopping.counter, **self._stats_extra()},
                 )
 
             if self.early_stopping.early_stop:

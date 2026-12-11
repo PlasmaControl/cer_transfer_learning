@@ -5,7 +5,7 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=1G
-#SBATCH --time=23:50:00
+#SBATCH --time=01:00:00
 #SBATCH --output=slurm/logs/icml_feeder.log
 #SBATCH --open-mode=append
 # ICML 2027: submits the runs of slurm/icml_queue.txt as the queue limits allow.
@@ -16,6 +16,8 @@
 #   2. else gpu-short (4 h pieces; every script requeues itself 5 min before its limit and
 #      resumes from its last-epoch checkpoint), with at most MAX_SHORT of this user's
 #      gpu-short jobs, so the remaining slots stay free for other work.
+# WALL=HH:MM:SS in VARS: the walltime of the line (expected run time plus a margin), used
+# for both attempts (gpu-short: at most 4 h); without it the script's own limit / 4 h.
 # Submitted lines go to slurm/icml_queue.submitted with the job id. The feeder resubmits
 # itself before its own time limit while lines are left. Stop it with: scancel -n icml_feeder
 #   sbatch slurm/icml_feeder.sbatch
@@ -27,7 +29,9 @@ QUEUE=slurm/icml_queue.txt
 DONE=slurm/icml_queue.submitted
 MAX_SHORT=${MAX_SHORT:-8}
 touch "$DONE"
-END=$(( $(date +%s) + 23 * 3600 + 30 * 60 ))
+# Short pieces start soon (a 24 h CPU job waited a day): run FEEDER_MIN minutes, then resubmit.
+FEEDER_MIN=${FEEDER_MIN:-50}
+END=$(( $(date +%s) + FEEDER_MIN * 60 ))
 
 pending_lines() {  # queue lines not yet submitted
   grep -v '^\s*#' "$QUEUE" | grep -v '^\s*$' | while IFS= read -r ln; do
@@ -41,13 +45,25 @@ while [ "$(date +%s)" -lt "$END" ]; do
     [ -z "$ln" ] && continue
     left=$((left + 1))
     IFS='|' read -r vars arr script <<<"$ln"
+    # AFTER=<model stem> in VARS: hold the line until that model has finished and been
+    # evaluated (its row in gallery/icml/mae_nstx_val.csv); later lines go ahead meanwhile.
+    after=$(sed -n 's/.*AFTER=\([^,]*\).*/\1/p' <<<"$vars")
+    if [ -n "$after" ] && ! grep -q "^$after," gallery/icml/mae_nstx_val.csv 2>/dev/null; then
+      continue
+    fi
     exp="ALL${vars:+,$vars}"
-    if id=$(sbatch --parsable --export="$exp" --array="$arr" "$script" 2>/dev/null); then
+    wall=$(sed -n 's/.*WALL=\([0-9:]*\).*/\1/p' <<<"$vars")
+    swall=04:00:00
+    if [ -n "$wall" ]; then
+      IFS=: read -r h m sec <<<"$wall"
+      [ $((10#$h * 3600 + 10#$m * 60 + 10#$sec)) -lt 14400 ] && swall=$wall
+    fi
+    if id=$(sbatch --parsable ${wall:+--time=$wall} --export="$exp" --array="$arr" "$script" 2>/dev/null); then
       qos=long
     else
       n=$(squeue -u "$USER" -h -q gpu-short -r -o %i | wc -l)
       [ "$n" -ge "$MAX_SHORT" ] && break
-      id=$(sbatch --parsable --qos=gpu-short --time=04:00:00 --export="$exp" --array="$arr" \
+      id=$(sbatch --parsable --qos=gpu-short --time=$swall --export="$exp" --array="$arr" \
            "$script" 2>&1) || { echo "$(date '+%F %T') refused: $ln: $id"; break; }
       qos=gpu-short
     fi
@@ -55,6 +71,12 @@ while [ "$(date +%s)" -lt "$END" ]; do
     echo "$(date '+%F %T') submitted $id ($qos): $ln"
     left=$((left - 1))
   done < <(pending_lines)
+  # An unreadable queue file (e.g. /scratch unmounted during a maintenance) is not an empty
+  # queue: wait and retry.
+  if ! head -c1 "$QUEUE" >/dev/null 2>&1 || ! cut -d' ' -f2- "$DONE" >/dev/null 2>&1; then
+    echo "$(date '+%F %T') queue file unreadable; retrying in 5 min"
+    sleep 300; continue
+  fi
   if [ -z "$(pending_lines)" ]; then
     echo "$(date '+%F %T') queue empty; feeder done"
     exit 0
@@ -62,4 +84,4 @@ while [ "$(date +%s)" -lt "$END" ]; do
   sleep 300
 done
 echo "$(date '+%F %T') time limit near; resubmitting the feeder"
-sbatch slurm/icml_feeder.sbatch
+sbatch --time=$((FEEDER_MIN + 10)) --export=ALL,MAX_SHORT=$MAX_SHORT,FEEDER_MIN=$FEEDER_MIN slurm/icml_feeder.sbatch

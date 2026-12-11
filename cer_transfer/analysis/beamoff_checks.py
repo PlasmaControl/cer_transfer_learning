@@ -74,12 +74,13 @@ def predict(m, x, disp, readouts=None):
         mu, sg = m.model(pre(x).unsqueeze(0).to(m.device), None)
         mu, sg = denormalize_mu_sigma(mu, sg, m.stats, m.machine.targets)
         return mu[0].cpu().numpy(), sg[0].cpu().numpy()
-    mus, sgs = run_passes(m, make_preprocessors(m), x, disp)
+    mus, sgs = run_passes(m, make_preprocessors(m, readouts.get("passes")), x, disp)
     C, T = mus.shape[:2]
     chord = np.broadcast_to(np.arange(C)[:, None], (C, T)).reshape(-1)
     flat = mus.reshape(C * T, *mus.shape[2:])
     mu = np.stack([apply_readout(readouts[k], flat, chord, C) for k in TARGETS], -1).reshape(C, T, 2)
-    sg = np.stack([sgs[:, :, j, ZERO_SHOT_PASS[k]] for j, k in enumerate(TARGETS)], -1)
+    sp = readouts.get("sigma_pass", ZERO_SHOT_PASS)
+    sg = np.stack([sgs[:, :, j, sp[k]] for j, k in enumerate(TARGETS)], -1)
     return mu, sg
 
 

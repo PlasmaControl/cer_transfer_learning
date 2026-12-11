@@ -279,6 +279,9 @@ class TrainConfig:
     noise_aware_nll: bool = False  # NLL with total var = sigma_model^2 +
     # sigma_label^2 (uses target_error;
     # stops rewarding label-noise fitting)
+    lr_schedule: str = "plateau"  # "plateau": ReduceLROnPlateau (factor 0.5, scheduler_patience)
+    # on scheduler_monitor; "cosine": cosine decay from lr to 0 over num_epochs, stepped once
+    # per epoch, independent of validation (joint training, ICML 2027)
     scheduler_monitor: str = "val_loss"  # "val_loss" (legacy, min) or
     # "val_score" (max; recommended for
     # new runs — val_loss plateaus are
@@ -536,6 +539,40 @@ NSTX = register(
         # curated-out shots (end_index<=0, unlabeled). A list-less run fails
         # with a clear message instead of globbing uncurated directories.
         train_dir=None,
+        val_dir=None,
+    )
+)
+
+# MAST CXRS from FairMAST (cer_transfer.datasets.make_mast): one file per discharge and
+# beam view (SS, SW), 64 chords each; spectra on a fixed 60-pixel grid, 0.0421 nm per
+# pixel, C VI 529.05 nm at pixel 30 (527.79-530.27 nm, ascending as on NSTX). Stretch:
+# window ratio 59 * 0.0421 / 2.08 = 1.194; shift -26 bins puts C VI at the NSTX rest pixel
+# 104.6 (searched with the line test of tests/convention_check.py: slope 1.00 against
+# NSTX, residuals < 2 px from the coarse 60-pixel sampling). Targets in canonical units
+# (T_i eV, line-of-sight velocity km/s). Radii: mean of the SS and SW chords (they differ
+# by < 2.5 mm), the same in every discharge; MAST R0 0.85 m, a 0.65 m.
+_MAST_R = (
+    0.7820, 0.7911, 0.8004, 0.8099, 0.8197, 0.8296, 0.8396, 0.8499, 0.8602, 0.8706,
+    0.8812, 0.8918, 0.9025, 0.9132, 0.9239, 0.9347, 0.9455, 0.9564, 0.9673, 0.9781,
+    0.9889, 0.9998, 1.0106, 1.0213, 1.0321, 1.0429, 1.0536, 1.0644, 1.0750, 1.0857,
+    1.0963, 1.1069, 1.1175, 1.1280, 1.1385, 1.1490, 1.1594, 1.1698, 1.1801, 1.1904,
+    1.2007, 1.2110, 1.2211, 1.2313, 1.2415, 1.2516, 1.2617, 1.2718, 1.2817, 1.2917,
+    1.3016, 1.3116, 1.3215, 1.3313, 1.3411, 1.3509, 1.3607, 1.3704, 1.3801, 1.3897,
+    1.3994, 1.4089, 1.4184, 1.4279,
+)
+MAST = register(
+    MachineConfig(
+        name="mast",
+        n_raw_channels=64,
+        chord_radius=_MAST_R,
+        major_radius=0.85,
+        minor_radius=0.65,
+        target_scale=(1.0, 1.0),  # files store T_i in eV and v in km/s
+        stem_w_pools=0,
+        wavelength_scale=1.194,
+        wavelength_shift=-26.0,
+        rest_pixel=104.6,
+        train_dir=None,  # file lists only (splits/mast_*.txt)
         val_dir=None,
     )
 )

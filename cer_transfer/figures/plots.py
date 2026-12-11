@@ -50,10 +50,11 @@ def _render(build_fig, out: Path, name: str):
     print(f"wrote {out / name}.png/.pdf")
 
 
-def _read_files(args, machine):
+def _read_files(args, machine, lst=None):
+    lst = args.list if lst is None else lst
     files = [
         data_path(ln.strip())
-        for ln in args.list.read_text().splitlines()
+        for ln in lst.read_text().splitlines()
         if ln.strip() and not ln.strip().startswith("#")
     ]
     if args.limit:
@@ -71,7 +72,13 @@ def _read_files(args, machine):
 
 
 def cmd_hist(args):
-    """Subcommand: label histograms per chord and pooled."""
+    """Subcommand: label histograms per chord and pooled; with several machines, one
+    figure of normalized histograms, one color per machine."""
+    if len(args.machine) != len(args.list):
+        raise SystemExit("--machine and --list need the same number of entries")
+    if len(args.machine) > 1:
+        return _hist_machines(args)
+    args.machine, args.list = args.machine[0], args.list[0]
     machine = get_machine(args.machine)
     per_chord = None
     pooled = [[], []]
@@ -162,6 +169,54 @@ def cmd_hist(args):
             return fig
 
         _render(build_chords, args.out, f"{machine.name}_hist_chords_{DISPLAY[name]}")
+
+
+def _hist_machines(args):
+    """Normalized target histograms of several machines in one figure: one panel per
+    target, one step line per machine (style.MACHINE_COLORS), shared bins; each machine's
+    histogram is the share of all its targets per bin (the bins cover 99 % of each machine)."""
+    labels = args.labels or args.machine
+    pooled = {}
+    for name, lst in zip(args.machine, args.list):
+        machine = get_machine(name)
+        vals = [[], []]
+        for _, y in _read_files(args, machine, lst):
+            for t in range(2):
+                v = (y[..., t] * SCALE[machine.targets[t]]).astype(np.float32)
+                vals[t].append(v[np.isfinite(v)])
+        pooled[name] = [np.concatenate(v) for v in vals]
+        print(f"{name}: {len(pooled[name][0]):,} T_i and {len(pooled[name][1]):,} v_tor targets",
+              flush=True)
+    keys = ("ti", "vtor")
+    # shared bins over the union of the machines' 0.5-99.5 percentiles (T_i: positive values,
+    # log-spaced; v_tor linear), so that no machine's bulk is cut and no empty range is drawn
+    pt = np.array([np.percentile(p[0][p[0] > 0], (0.5, 99.5)) for p in pooled.values()])
+    pv = np.array([np.percentile(p[1], (0.5, 99.5)) for p in pooled.values()])
+    bins = {"ti": np.geomspace(pt[:, 0].min(), pt[:, 1].max(), 101),
+            "vtor": np.linspace(pv[:, 0].min(), pv[:, 1].max(), 101)}
+
+    def build(ctx):
+        small = "x-small" if ctx == "paper" else "small"
+        fig, axes = plt.subplots(1, 2, figsize=(PAPER_W, 2.3) if ctx == "paper" else (12, 4.5),
+                                 layout="constrained")
+        for t, (ax, k) in enumerate(zip(axes, keys)):
+            for name, lab in zip(args.machine, labels):
+                v = pooled[name][t]
+                if k == "ti":
+                    v = v[v > 0]
+                h, e = np.histogram(v, bins=bins[k])
+                ax.stairs(100.0 * h / len(v), e, color=style.MACHINE_COLORS[name], lw=1.5,
+                          label=lab)
+            if k == "ti":
+                ax.set_xscale("log")
+            ax.set_xlabel(style.TARGET_LABEL[k])
+            ax.set_ylabel("share of targets (%)")
+            ax.set_ylim(bottom=0)
+        axes[0].legend(frameon=False, fontsize=small)
+        style.panel_letters(axes)
+        return fig
+
+    _render(build, args.out, args.name or "target_hist_machines")
 
 
 def cmd_recon(args):
@@ -694,6 +749,85 @@ def cmd_scaling(args):
     _render(build, args.out, getattr(args, "out_name", None) or "scaling_val_score")
 
 
+def _yerr(a):
+    """Error bars of (n, center, err, count) points: err is a std (symmetric) or a pair
+    (distance below, distance above), e.g. to the lowest and highest draw."""
+    lo = [e[0] if isinstance(e, tuple) else e for _, _, e, _ in a]
+    hi = [e[1] if isinstance(e, tuple) else e for _, _, e, _ in a]
+    return [lo, hi]
+
+
+def scaling_panel(fig, spec, strip_spec, series, zero=None, zero_label=None, *, strip_above,
+                  xs, ctx, ylabel, zero_tick=None, days=True):
+    """One panel of the scaling figure (Fig. 4 a, b): mean +- std over the paired draws vs the
+    number of NSTX discharges (log x), and the DIII-D model as a dash-dot line in a short strip
+    of a broken y-axis: above the panel for an error, below it for a score (strip_above).
+    series: (role, fmt, label, [(n, mean, std, count), ...]); the role sets the colour, the
+    scratch role an open marker. zero_tick(value) labels the strip's tick (None: rounded value).
+    days: second x-axis with days of operation on the upper part.
+    Returns the upper axis (for the panel letter), the main axis and the legend handles."""
+    small = "xx-small" if ctx == "paper" else "x-small"
+    eb = dict(capsize=3, capthick=1.2, elinewidth=1.2, lw=1.5)
+    ax = fig.add_subplot(spec)
+    axz = fig.add_subplot(strip_spec, sharex=ax)
+    hs = []
+    if zero is not None:
+        hs.append(axz.axhline(zero, color=style.COLORS["zero_shot"], ls="-.", lw=1.3, label=zero_label))
+    for role, fmt, lab, a in series:
+        hs.append(ax.errorbar([n for n, *_ in a], [m for _, m, _, _ in a],
+                              yerr=_yerr(a), fmt=fmt, color=style.COLORS[role],
+                              mfc="none" if role == "scratch" else None,
+                              ms=4 if ctx == "paper" else 6, label=lab, **eb))
+    pts = [p for *_, a in series for p in a]
+    lo_e, hi_e = _yerr(pts)
+    vals = [p[1] - e for p, e in zip(pts, lo_e)] + [p[1] + e for p, e in zip(pts, hi_e)]
+    lo, hi = min(vals), max(vals)
+    pad = 0.12 * (hi - lo)
+    ax.set_ylim(lo - pad, hi + pad + 0.5 * (hi - lo))
+    half = 0.5 * (hi - lo + 2 * pad + 0.5 * (hi - lo)) / 5
+    if zero is not None:
+        axz.set_ylim(zero - half, zero + half)
+        if zero_tick:  # tick at the line, label rounded
+            axz.set_yticks([zero])
+            axz.set_yticklabels([zero_tick(zero)])
+        else:
+            axz.set_yticks([round(zero, 3)])
+    # upper / lower part of the broken axis
+    up, lowr = (axz, ax) if strip_above else (ax, axz)
+    up.spines["bottom"].set_visible(False)
+    lowr.spines["top"].set_visible(False)
+    up.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
+    # break marks: the y-scale of the strip is 5x the panel's
+    du, dl = (0.1, 0.02) if strip_above else (0.02, 0.1)
+    d = 0.02
+    kw = dict(transform=up.transAxes, color="k", clip_on=False, lw=1)
+    up.plot((-d, +d), (-du, +du), **kw)
+    up.plot((1 - d, 1 + d), (-du, +du), **kw)
+    kw["transform"] = lowr.transAxes
+    lowr.plot((-d, +d), (1 - dl, 1 + dl), **kw)
+    lowr.plot((1 - d, 1 + d), (1 - dl, 1 + dl), **kw)
+    lowr.set_xscale("log")
+    lowr.set_xticks(xs)
+    lowr.get_xaxis().set_major_formatter(plt.ScalarFormatter())
+    lowr.minorticks_off()
+    lowr.tick_params(axis="x", rotation=40, labelsize=small if ctx == "paper" else None)
+    lowr.set_xlabel("NSTX discharges")
+    ax.set_ylabel(ylabel)
+    if days:
+        days_ax = up.twiny()
+        days_ax.set_xscale("log")
+        days_ax.set_xlim(lowr.get_xlim())
+        days_ax.set_xticks(xs)
+        days_ax.set_xticklabels([f"{n / style.DISCHARGES_PER_DAY:.0f}" for n in xs],
+                                fontsize=small if ctx == "paper" else None, rotation=40)
+        days_ax.minorticks_off()
+        days_ax.set_xlabel("days of operation")
+        days_ax.grid(False)
+        days_ax.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
+        up.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
+    return up, ax, hs
+
+
 def cmd_scaling_targets(args):
     """Label efficiency per target: (a) R2 T_i, (b) R2 v_tor vs number of NSTX discharges
     (fine-tuned blue, scratch red, zero-shot green line), (c) core-chord T_i (top) and
@@ -719,12 +853,26 @@ def cmd_scaling_targets(args):
                 out[k].append((n, float(v.mean()), float(v.std(ddof=1)) if v.size > 1 else 0.0, v.size))
         return out
 
+    use_mae = getattr(args, "mae_csv", None) is not None  # panels a, b: median |error| instead of R2
+    if use_mae:  # same runs as the R2 version: the run tag of every metrics file of --runs / --scratch
+        mt = pd.read_csv(args.mae_csv)
+        by_run = {(r.run, r.target): float(r.mae) for r in mt.itertuples()}
+
+        def best_row(path):  # noqa: F811 - MAE of the dump of the selected checkpoint
+            tag = Path(path).name.removesuffix(".metrics.csv")
+            if (tag, "ti") not in by_run:
+                raise SystemExit(f"{args.mae_csv}: no validation MAE of {tag}")
+            return {k: by_run[(tag, k)] for k in keys}
+
     runs, scr = aggregate(args.runs), aggregate(args.scratch)
     for name, agg in (("fine-tuned", runs), ("scratch", scr)):
         for k in keys:
             print(f"{name} {k}: " + ", ".join(f"{n}: {m:.3f}+-{sd:.3f} ({c})" for n, m, sd, c in agg[k]))
     zero = {}
-    if args.zero_shot_csv:
+    if use_mae:
+        z = mt[mt["model"] == "zero_shot"].set_index("target")
+        zero = {k: float(z.loc[k, "mae"]) for k in keys if k in z.index}
+    elif args.zero_shot_csv:
         z = pd.read_csv(args.zero_shot_csv).set_index("target")
         zero = {k: float(z.loc[k, args.zero_shot_column]) for k in keys if k in z.index}
     xs = sorted({n for k in keys for n, *_ in runs[k] + scr[k]})
@@ -770,62 +918,22 @@ def cmd_scaling_targets(args):
         size = (PAPER_W, 4.2) if ctx == "paper" else (17, 7.0)
         small = "xx-small" if ctx == "paper" else "x-small"
         fig = plt.figure(figsize=size, layout="constrained")
-        gs = fig.add_gridspec(2, 3, height_ratios=[5, 1], width_ratios=[1, 1, 1.3])
-        eb = dict(capsize=3, capthick=1.2, elinewidth=1.2, lw=1.5)
+        # R2: the zero-shot score is the lowest -> its strip below the panel; MAE: the
+        # zero-shot error is the largest -> its strip above the panel
+        gs = fig.add_gridspec(2, 3, height_ratios=[1, 5] if use_mae else [5, 1], width_ratios=[1, 1, 1.3])
         top_axes = []
         for i, k in enumerate(keys):
-            ax = fig.add_subplot(gs[0, i])
-            axz = fig.add_subplot(gs[1, i], sharex=ax)
-            hs = []
-            if k in zero:
-                hs.append(axz.axhline(zero[k], color=style.COLORS["zero_shot"], ls="-.", lw=1.3,
-                                      label=args.zero_shot_label))
-            for agg, role, fmt, lab in ((scr, "scratch", "s-", args.scratch_label),
-                                        (runs, "finetuned", "o-", args.runs_label)):
-                a = agg[k]
-                hs.append(ax.errorbar([n for n, *_ in a], [m for _, m, _, _ in a],
-                                      yerr=[sd for _, _, sd, _ in a], fmt=fmt, color=style.COLORS[role],
-                                      mfc="none" if role == "scratch" else None,
-                                      ms=4 if ctx == "paper" else 6, label=lab, **eb))
-            vals = [m - sd for _, m, sd, _ in runs[k] + scr[k]] + [m + sd for _, m, sd, _ in runs[k] + scr[k]]
-            lo, hi = min(vals), max(vals)
-            pad = 0.12 * (hi - lo)
-            ax.set_ylim(lo - pad, hi + pad + 0.5 * (hi - lo))
-            half = 0.5 * (hi - lo + 2 * pad + 0.5 * (hi - lo)) / 5
-            if k in zero:
-                axz.set_ylim(zero[k] - half, zero[k] + half)
-                axz.set_yticks([round(zero[k], 3)])
-            ax.spines["bottom"].set_visible(False)
-            axz.spines["top"].set_visible(False)
-            ax.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
-            d = 0.02
-            kw = dict(transform=ax.transAxes, color="k", clip_on=False, lw=1)
-            ax.plot((-d, +d), (-d, +d), **kw)
-            ax.plot((1 - d, 1 + d), (-d, +d), **kw)
-            kw["transform"] = axz.transAxes
-            ax.plot((-d, +d), (1 - 5 * d, 1 + 5 * d), **kw)
-            ax.plot((1 - d, 1 + d), (1 - 5 * d, 1 + 5 * d), **kw)
-            axz.set_xscale("log")
-            axz.set_xticks(xs)
-            axz.get_xaxis().set_major_formatter(plt.ScalarFormatter())
-            axz.minorticks_off()
-            axz.tick_params(axis="x", rotation=40, labelsize=small if ctx == "paper" else None)
-            axz.set_xlabel("NSTX discharges")
-            ax.set_ylabel(f"$R^2$, {style.TARGET_SYMBOL[k]}")
-            days = ax.twiny()
-            days.set_xscale("log")
-            days.set_xlim(axz.get_xlim())
-            days.set_xticks(xs)
-            days.set_xticklabels([f"{n / style.DISCHARGES_PER_DAY:.0f}" for n in xs],
-                                 fontsize=small if ctx == "paper" else None, rotation=40)
-            days.minorticks_off()
-            days.set_xlabel("days of operation")
-            days.grid(False)
-            days.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
-            ax.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
+            unit = "eV" if k == "ti" else "km/s"
+            up, ax, hs = scaling_panel(
+                fig, gs[1 if use_mae else 0, i], gs[0 if use_mae else 1, i],
+                [("scratch", "s-", args.scratch_label, scr[k]), ("finetuned", "o-", args.runs_label, runs[k])],
+                zero.get(k), args.zero_shot_label, strip_above=use_mae, xs=xs, ctx=ctx,
+                ylabel=(f"median error, {style.TARGET_SYMBOL[k]} ({unit})" if use_mae
+                        else f"$R^2$, {style.TARGET_SYMBOL[k]}"),
+                zero_tick=(lambda z: f"{z:.3g}") if use_mae else None)
             if i == 0:
                 style.ordered_legend(ax, handles=hs, loc="upper left", fontsize=small)
-            top_axes.append(ax)
+            top_axes.append(up)
         # panel c: T_i (top) and v_tor (bottom)
         sub = gs[:, 2].subgridspec(3 if nbi is not None else 2, 1,
                                    height_ratios=[1, 1, 0.35] if nbi is not None else [1, 1])
@@ -874,7 +982,11 @@ def cmd_scaling_targets(args):
             axc[1].tick_params(axis="x", labelbottom=False)
         else:
             axc[1].set_xlabel(style.TIME_LABEL)
-        style.panel_letters([top_axes[0], top_axes[1], axc[0]], x=-0.18, y=1.16)
+        if use_mae:  # letters above the short zero-shot strips: same height in figure units
+            style.panel_letters(top_axes, x=-0.18, y=1 + 0.16 * 5)
+            style.panel_letters([axc[0]], start="c", x=-0.18, y=1.16)
+        else:
+            style.panel_letters([top_axes[0], top_axes[1], axc[0]], x=-0.18, y=1.16)
         return fig
 
     _render(build, args.out, args.out_name)
@@ -1613,8 +1725,11 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
 
     h = sub.add_parser("hist")
-    h.add_argument("--machine", required=True)
-    h.add_argument("--list", type=Path, required=True)
+    h.add_argument("--machine", nargs="+", required=True,
+                   help="one or several machines; several give one normalized figure")
+    h.add_argument("--list", type=Path, nargs="+", required=True, help="one per machine")
+    h.add_argument("--labels", nargs="*", default=None, help="legend names, one per machine")
+    h.add_argument("--name", default=None, help="file name of the several-machine figure")
     h.add_argument("--limit", type=int, default=0)
     h.add_argument("--first-chords", type=int, default=0)
     h.add_argument("--out", type=Path, default=Path("figs"))
@@ -1798,6 +1913,9 @@ def main():
     s.add_argument("--trace-t-offset", type=float, default=-0.235)
     s.add_argument("--out", type=Path, default=Path("figs"))
     s.add_argument("--out-name", default="scaling_and_transfer_event")
+    s.add_argument("--mae-csv", type=Path, default=None,
+                   help="panels a, b: validation median |error| (cer_transfer.analysis.scaling_mae) "
+                        "instead of R2; the zero-shot strip moves above the panels")
     s.set_defaults(fn=cmd_scaling_targets)
 
     z = sub.add_parser("sizes", help="frames vs shots from count_samples CSV")
